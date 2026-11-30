@@ -11,11 +11,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/piekstra/robinhood-cli"
+    "url": "https://github.com/money-toolbelt/robinhood-cli"
   },
-  "homepage": "https://github.com/piekstra/robinhood-cli",
-  "documentation": "https://github.com/piekstra/robinhood-cli#use-with-claude",
-  "support": "https://github.com/piekstra/robinhood-cli/issues",
+  "homepage": "https://github.com/money-toolbelt/robinhood-cli",
+  "documentation": "https://github.com/money-toolbelt/robinhood-cli#use-with-claude",
+  "support": "https://github.com/money-toolbelt/robinhood-cli/issues",
   "license": "MIT OR Apache-2.0",
   "keywords": ["robinhood", "brokerage", "investing", "finance", "read-only"],
   "server": {

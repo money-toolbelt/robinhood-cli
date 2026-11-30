@@ -189,7 +189,7 @@ mod tests {
         let info = CliInfo::new(
             BIN,
             "0.1.0",
-            "https://github.com/piekstra/robinhood-cli",
+            "https://github.com/money-toolbelt/robinhood-cli",
             AuthInfo {
                 required: true,
                 method: "password".into(),

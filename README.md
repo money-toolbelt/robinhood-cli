@@ -347,7 +347,7 @@ $ claude mcp add robinhood -- rhd mcp
 ```
 
 **Claude Desktop.** Download `rhd-<version>.mcpb` from the
-[latest release](https://github.com/piekstra/robinhood-cli/releases/latest)
+[latest release](https://github.com/money-toolbelt/robinhood-cli/releases/latest)
 and open it. It asks for nothing: the bundled `rhd` reads the session your
 installed `rhd` stored, for the default profile. On macOS the bundled binary
 is a different program to the keychain, so its first call raises a keychain

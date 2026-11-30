@@ -42,7 +42,7 @@ use serde::{Deserialize, Serialize};
 /// Binary name: keychain service (`piekstra.rhd`), config dir, env prefix.
 pub const BIN: &str = "rhd";
 /// Repo, for `info` and `self-update`.
-pub const REPO: &str = "piekstra/robinhood-cli";
+pub const REPO: &str = "money-toolbelt/robinhood-cli";
 /// The community-documented private API root. See `docs/api.md`.
 pub const API_BASE: &str = "https://api.robinhood.com";
 /// The provider's second API host, which serves the ACATS listing

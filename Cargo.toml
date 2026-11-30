@@ -6,8 +6,8 @@ edition = "2021"
 # pk-cli-auth (cli-common v0.20.0) needs 1.89.
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/piekstra/robinhood-cli"
-homepage = "https://github.com/piekstra/robinhood-cli"
+repository = "https://github.com/money-toolbelt/robinhood-cli"
+homepage = "https://github.com/money-toolbelt/robinhood-cli"
 authors = ["piekstra"]
 publish = false
 

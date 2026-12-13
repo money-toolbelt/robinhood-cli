@@ -18,7 +18,7 @@ pub mod profiles;
 pub mod transactions;
 pub mod transfers;
 
-use pk_cli_auth::refresh_lock::RefreshLock;
+use pk_cli_auth::refresh_lock::{RefreshLock, Renewing};
 use pk_cli_core::{output, CliError, CommonArgs, Money};
 use pk_cli_secrets::CredentialStore;
 use serde::Serialize;
@@ -310,14 +310,22 @@ fn renew_session(
     grant: impl FnOnce(&Tokens, &str) -> Result<Tokens, CliError>,
     store: impl FnOnce(&Tokens) -> Result<(), CliError>,
 ) -> Result<Tokens, CliError> {
-    lock.renew(read, Tokens::is_expired, |stored| {
-        let Some(refresh) = stored.refresh_token.as_deref() else {
-            return Err(not_renewable(&stored));
-        };
-        let fresh = grant(&stored, refresh)?;
-        store(&fresh)?;
-        Ok(fresh)
-    })
+    // The token item is `<profile>/token`, which names a profile, not an account, and a
+    // session holds no account to compare. As before v0.57.0 nothing is compared: the
+    // required-profile change takes this up.
+    lock.renew(
+        Renewing::KeyNamesTheAccount,
+        read,
+        Tokens::is_expired,
+        |stored| {
+            let Some(refresh) = stored.refresh_token.as_deref() else {
+                return Err(not_renewable(&stored));
+            };
+            let fresh = grant(&stored, refresh)?;
+            store(&fresh)?;
+            Ok(fresh)
+        },
+    )
 }
 
 /// A failed renewal as the owner reads it. A browser session's remedy is the browser

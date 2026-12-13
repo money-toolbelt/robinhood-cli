@@ -137,7 +137,10 @@ pub fn remove(
         cfg,
         name,
         |key| crate::commands::auth::delete_item(&creds, name, key),
-        || pk_cli_browser::forget_named_profile(config::BIN, name),
+        || match config::browser_name(name) {
+            Ok(storage) => pk_cli_browser::forget_named_profile(config::BIN, &storage),
+            Err(_) => Ok(false),
+        },
     )?;
     if !common.quiet {
         eprintln!(
@@ -321,8 +324,13 @@ mod tests {
         let two = profiles.join("piekstra.rhd/browser-profile-dummy-two");
         std::fs::create_dir_all(&one).unwrap();
         std::fs::create_dir_all(&two).unwrap();
-        let forget =
-            || pk_cli_browser::forget_named_profile_in(&profiles, config::BIN, "dummy-one");
+        let forget = || {
+            pk_cli_browser::forget_named_profile_in(
+                &profiles,
+                config::BIN,
+                &config::browser_name("dummy-one").unwrap(),
+            )
+        };
         assert!(drop_profile(&store, cfg, "dummy-one", |_| Ok(()), forget).unwrap());
         assert!(!one.exists());
         assert!(two.exists());
@@ -400,7 +408,13 @@ mod tests {
                     Ok(())
                 }
             },
-            || pk_cli_browser::forget_named_profile_in(&root, config::BIN, "dummy-one"),
+            || {
+                pk_cli_browser::forget_named_profile_in(
+                    &root,
+                    config::BIN,
+                    &config::browser_name("dummy-one").unwrap(),
+                )
+            },
         )
         .unwrap_err();
         assert_eq!(tried, 4);

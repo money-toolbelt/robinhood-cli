@@ -473,7 +473,7 @@ fn browser_launch(
              profile with such a name (`rhd profiles add <NAME>`)"
         )));
     }
-    Ok(launch.profile_name(profile))
+    Ok(launch.profile_name(&config::browser_name(profile)?))
 }
 
 /// The command a failed sign-in tells the owner to re-run: the same flags, so a retry
@@ -991,7 +991,11 @@ pub fn status(
     }
 
     s.browser_profile = browser_profile_status(common.quiet, || {
-        pk_cli_browser::named_profile_exists(config::BIN, profile)
+        match config::browser_name(profile) {
+            Ok(name) => pk_cli_browser::named_profile_exists(config::BIN, &name),
+            // A name no browser profile can have: none is kept.
+            Err(_) => Ok(false),
+        }
     });
     s.emit(common.json);
     Ok(())
@@ -1110,7 +1114,10 @@ pub fn logout(
             }
             delete_item(&creds, profile, key)
         },
-        || pk_cli_browser::forget_named_profile(config::BIN, profile),
+        || match config::browser_name(profile) {
+            Ok(name) => pk_cli_browser::forget_named_profile(config::BIN, &name),
+            Err(_) => Ok(false),
+        },
     );
     let browser = owing_the_stop_note(finished, token_removed.get())?;
 
@@ -2282,8 +2289,13 @@ mod tests {
             "a named login must not use the unnamed profile"
         );
 
-        let forget =
-            || pk_cli_browser::forget_named_profile_in(root.path(), config::BIN, "dummy-one");
+        let forget = || {
+            pk_cli_browser::forget_named_profile_in(
+                root.path(),
+                config::BIN,
+                &config::browser_name("dummy-one").unwrap(),
+            )
+        };
         assert!(logout_browser(forget).unwrap());
         assert!(!one.exists());
         assert!(
@@ -2308,7 +2320,13 @@ mod tests {
         let parent = root.path().join("piekstra.rhd");
         assert!(parent.join("browser-profile-+dummy/stand-in-ran").exists());
         assert!(parent.join("browser-profile-dummy/stand-in-ran").exists());
-        let forget = || pk_cli_browser::forget_named_profile_in(root.path(), config::BIN, "Dummy");
+        let forget = || {
+            pk_cli_browser::forget_named_profile_in(
+                root.path(),
+                config::BIN,
+                &config::browser_name("Dummy").unwrap(),
+            )
+        };
         assert!(logout_browser(forget).unwrap());
         assert!(!parent.join("browser-profile-+dummy").exists());
         assert!(parent.join("browser-profile-dummy/stand-in-ran").exists());
@@ -2350,7 +2368,11 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let field = |name: &str| {
             browser_profile_status(true, || {
-                pk_cli_browser::named_profile_exists_in(root.path(), config::BIN, name)
+                pk_cli_browser::named_profile_exists_in(
+                    root.path(),
+                    config::BIN,
+                    &config::browser_name(name).unwrap(),
+                )
             })
         };
         assert_eq!(field("dummy-one"), Some(false));
@@ -2394,7 +2416,13 @@ mod tests {
         let again = signing_in(root.path(), &chrome, "dummy-one", false).unwrap_err();
         assert!(matches!(again, BrowserError::ProfileInUse(_)), "{again}");
 
-        let forget = |name| pk_cli_browser::forget_named_profile_in(root.path(), config::BIN, name);
+        let forget = |name| {
+            pk_cli_browser::forget_named_profile_in(
+                root.path(),
+                config::BIN,
+                &config::browser_name(name).unwrap(),
+            )
+        };
         let err = logout_browser(|| forget("dummy-one")).unwrap_err();
         assert!(matches!(err, BrowserError::ProfileInUse(_)), "{err}");
         assert!(err.to_string().contains("log out again"), "{err}");
@@ -2416,8 +2444,13 @@ mod tests {
         let profile = kept_dir(root.path(), "dummy-one");
         std::fs::create_dir_all(profile.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(elsewhere.path(), &profile).unwrap();
-        let forget =
-            || pk_cli_browser::forget_named_profile_in(root.path(), config::BIN, "dummy-one");
+        let forget = || {
+            pk_cli_browser::forget_named_profile_in(
+                root.path(),
+                config::BIN,
+                &config::browser_name("dummy-one").unwrap(),
+            )
+        };
         let err = logout_browser(forget).unwrap_err();
         assert!(matches!(err, BrowserError::Profile(_)), "{err}");
         assert!(err.to_string().contains("symlink"), "{err}");
@@ -2446,8 +2479,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let other = kept_dir(root.path(), "has-dot");
         std::fs::create_dir_all(&other).unwrap();
-        let forget =
-            || pk_cli_browser::forget_named_profile_in(root.path(), config::BIN, "has.dot");
+        let forget = || {
+            pk_cli_browser::forget_named_profile_in(
+                root.path(),
+                config::BIN,
+                &config::browser_name("has.dot").unwrap(),
+            )
+        };
         assert!(!logout_browser(forget).unwrap());
         assert!(other.exists());
     }
@@ -2469,7 +2507,12 @@ mod tests {
             "/absolute",
             "..",
         ] {
-            let forget = || pk_cli_browser::forget_named_profile_in(root.path(), config::BIN, name);
+            // No such name is a storage name, so none reaches the browser crate.
+            assert!(config::browser_name(name).is_err(), "{name}");
+            let forget = || match config::browser_name(name) {
+                Ok(n) => pk_cli_browser::forget_named_profile_in(root.path(), config::BIN, &n),
+                Err(_) => Ok(false),
+            };
             assert!(!logout_browser(forget).unwrap(), "{name}");
         }
         assert!(sibling.exists());
@@ -2520,7 +2563,13 @@ mod tests {
                 deleted.push(key.to_string());
                 Ok(())
             },
-            || pk_cli_browser::forget_named_profile_in(root.path(), config::BIN, &name),
+            || {
+                pk_cli_browser::forget_named_profile_in(
+                    root.path(),
+                    config::BIN,
+                    &config::browser_name(&name).unwrap(),
+                )
+            },
         )
         .unwrap();
         assert!(removed);
@@ -2771,11 +2820,15 @@ mod tests {
             "ünicode",
             "..",
         ] {
-            let crate_refuses = matches!(
-                pk_cli_browser::forget_named_profile_in(root.path(), config::BIN, name),
-                Err(BrowserError::Invalid(_))
-            );
-            assert_eq!(config::profile_name_ok(name), !crate_refuses, "{name:?}");
+            // Every name rhd accepts keeps a browser profile under it.
+            if config::profile_name_ok(name) {
+                let storage = config::browser_name(name).unwrap();
+                let crate_refuses = matches!(
+                    pk_cli_browser::forget_named_profile_in(root.path(), config::BIN, &storage),
+                    Err(BrowserError::Invalid(_))
+                );
+                assert!(!crate_refuses, "{name:?}");
+            }
         }
     }
 
@@ -2958,7 +3011,13 @@ mod tests {
                     Ok(())
                 }
             },
-            || pk_cli_browser::forget_named_profile_in(root.path(), config::BIN, "dummy-one"),
+            || {
+                pk_cli_browser::forget_named_profile_in(
+                    root.path(),
+                    config::BIN,
+                    &config::browser_name("dummy-one").unwrap(),
+                )
+            },
         )
         .unwrap_err();
 
@@ -3066,7 +3125,13 @@ mod tests {
                 tried += 1;
                 Ok(())
             },
-            || pk_cli_browser::forget_named_profile_in(root.path(), config::BIN, "dummy-one"),
+            || {
+                pk_cli_browser::forget_named_profile_in(
+                    root.path(),
+                    config::BIN,
+                    &config::browser_name("dummy-one").unwrap(),
+                )
+            },
         )
         .unwrap_err();
         assert_eq!(tried, 5);
@@ -3084,7 +3149,13 @@ mod tests {
             "dummy-one",
             false,
             |_| Ok(()),
-            || pk_cli_browser::forget_named_profile_in(root.path(), config::BIN, "dummy-one"),
+            || {
+                pk_cli_browser::forget_named_profile_in(
+                    root.path(),
+                    config::BIN,
+                    &config::browser_name("dummy-one").unwrap(),
+                )
+            },
         )
         .unwrap();
         assert!(removed);

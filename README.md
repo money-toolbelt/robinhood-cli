@@ -187,19 +187,43 @@ the phone at all (docs/api.md §6), which is why `--browser` is the way in.
 in the auth path, because looping against a challenge is how an account gets
 locked.
 
-On a terminal, `rhd` prompts for the code. Without a TTY (a script, CI, an
-agent), it **parks** the in-flight challenge and tells you to resume it:
+On a terminal, `rhd` asks for the approval or prompts for the code. If that is
+left unfinished, the in-flight challenge is **parked** and resumed with:
 
 ```console
-$ rhd auth login --profile primary
-error: a verification code was sent — re-run with `rhd auth login --code <CODE>`
-
 $ rhd auth login --profile primary --code 123456
 ```
 
 The resume matters: a code is bound to the login attempt that requested it, so
 starting a fresh login and presenting the code against *that* would fail. The
 parked attempt is single-use and is discarded either way.
+
+Without a terminal (a script, CI, an agent, or `--non-interactive`), nobody can
+approve a device or type a code, so `rhd` starts no approval and asks for no code:
+when Robinhood wants one, the login stops (exit 3, `password_needs_person`) and is
+on record, and no later run without a person sends the password. A legacy
+challenge or a code asked for on the token answer itself is raised by the password
+post already; that too is on record.
+
+### When a password login does not work
+
+What came of each try of the stored password is kept beside it (the keychain item
+`<profile>/password-guard`). After Robinhood refuses it or says the account is
+locked, no `auth login` sends it again (exit 3, `password_refused` or
+`account_locked`). A try with no answer, or a 500, allows one more `auth login` at a
+terminal after 15 minutes, and none without one. `auth status` shows
+`password_block`.
+
+Robinhood answers "Unable to log in with provided credentials" for a wrong password,
+and also when it takes the client for a bot. So a refusal on record does not prove
+the password wrong: check it on robinhood.com, then at the screen:
+
+```console
+$ rhd auth retry --profile primary        # send the stored password once more; asks first
+$ rhd auth set-credential --profile primary --stdin --overwrite   # or store another
+```
+
+`auth retry` with nothing on record says so and sends nothing.
 
 After a successful login the profile's `device_token` is kept, which is meant
 to stop later logins re-challenging. Live, it has not (docs/api.md §2.2): a
@@ -209,7 +233,7 @@ reach the phone.
 ## Commands
 
 ```
-rhd auth login [--browser|--session-stdin]|status|logout|set-credential
+rhd auth login [--browser|--session-stdin]|status|retry|logout|set-credential
 rhd profiles list|add|remove|use          # the household's logins
 rhd config path|show|set|unset
 rhd accounts list|get [ID]

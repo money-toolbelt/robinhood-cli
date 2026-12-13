@@ -165,6 +165,9 @@ enum AuthCmd {
     Logout(LogoutArgs),
     /// Raw keychain write for rotation / headless setup.
     SetCredential(SetCredentialArgs),
+    /// Send the stored password once more, after a try that did not sign in stopped
+    /// every login without a person from sending it (auth-retry/v1). Asks first.
+    Retry(pk_cli_auth::password_guard::RetryArgs),
 }
 
 /// `auth login`: the family's `--browser` first (it is the way in), then
@@ -812,6 +815,7 @@ fn auth_cmd(cli: &Cli, cmd: &AuthCmd, store: &ConfigStore, cfg: Config) -> Resul
                 code: args.code.as_deref(),
                 resume: args.resume,
                 channel: args.channel,
+                retry: None,
             },
         ),
         AuthCmd::Status(args) => commands::auth::status(
@@ -825,6 +829,7 @@ fn auth_cmd(cli: &Cli, cmd: &AuthCmd, store: &ConfigStore, cfg: Config) -> Resul
         AuthCmd::SetCredential(args) => {
             commands::auth::set_credential(&cli.common, store, cfg, &profile, args)
         }
+        AuthCmd::Retry(args) => commands::auth::retry(&cli.common, store, cfg, &profile, args),
     }
 }
 

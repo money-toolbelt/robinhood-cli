@@ -35,6 +35,9 @@
 
 use std::sync::{Arc, Mutex};
 
+use pk_cli_auth::password_guard::{
+    send_password, PasswordBlock, PasswordGuard, RetryArgs, RetryDone, Sender, Unsigned, Why,
+};
 use pk_cli_auth::refresh_lock::RefreshLock;
 use pk_cli_auth::{AuthMethod, AuthStatus, LoginArgs, SetCredentialArgs};
 use pk_cli_browser::{BrowserError, Confirm, Launch};
@@ -56,6 +59,8 @@ pub struct LoginInput<'a> {
     /// Continue a parked attempt that needs no code — the phone-approval case.
     pub resume: bool,
     pub channel: Channel,
+    /// `auth retry`: the record a person saw and decided to send the password past.
+    pub retry: Option<&'a PasswordBlock>,
 }
 
 pub fn login(
@@ -89,12 +94,26 @@ pub fn login(
             eprintln!("waiting for the approval in your Robinhood app...");
         }
 
-        let result = rh.resume(
-            &parked,
-            input.code.map(str::trim),
-            &username,
-            password.expose(),
-            input.channel,
+        // The code or approval finishes a login whose password Robinhood took, so a
+        // failure here records nothing; a record there is from before, and stops it.
+        let result = guarded(
+            &|| load_guard(&creds, profile),
+            &|g| save_guard(&creds, profile, g),
+            &RefreshLock::for_binary(config::BIN)?,
+            crate::client::now_unix(),
+            true,
+            None,
+            profile,
+            &|| {
+                rh.resume(
+                    &parked,
+                    input.code.map(str::trim),
+                    &username,
+                    password.expose(),
+                    input.channel,
+                )
+                .map_err(Unsigned::untried)
+            },
         );
         // Spent either way: a stale attempt must never be replayed twice.
         creds.delete(&config::pending_key(profile))?;
@@ -120,7 +139,28 @@ pub fn login(
         None => Rh::new_device_token(),
     };
 
-    match rh.login(&username, password.expose(), &device_token, input.channel)? {
+    // Nobody to approve the device or type a code: no approval is started and no code is
+    // asked for, and a password with a record is not sent at all.
+    let person = !input.base.non_interactive && common.interactive();
+    let outcome = guarded(
+        &|| load_guard(&creds, profile),
+        &|g| save_guard(&creds, profile, g),
+        &RefreshLock::for_binary(config::BIN)?,
+        crate::client::now_unix(),
+        person,
+        input.retry,
+        profile,
+        &|| {
+            rh.login_judged(
+                &username,
+                password.expose(),
+                &device_token,
+                input.channel,
+                person,
+            )
+        },
+    )?;
+    match outcome {
         LoginOutcome::Session(tokens) => finish(
             common,
             store,
@@ -161,12 +201,24 @@ pub fn login(
                 ChallengeKind::Prompt => None,
                 ChallengeKind::Code => Some(prompt_line("Verification code: ")?),
             };
-            let result = rh.resume(
-                &parked,
-                code.as_deref().map(str::trim),
-                &username,
-                password.expose(),
-                input.channel,
+            let result = guarded(
+                &|| load_guard(&creds, profile),
+                &|g| save_guard(&creds, profile, g),
+                &RefreshLock::for_binary(config::BIN)?,
+                crate::client::now_unix(),
+                true,
+                None,
+                profile,
+                &|| {
+                    rh.resume(
+                        &parked,
+                        code.as_deref().map(str::trim),
+                        &username,
+                        password.expose(),
+                        input.channel,
+                    )
+                    .map_err(Unsigned::untried)
+                },
             );
             creds.delete(&config::pending_key(profile))?;
             let tokens = result?;
@@ -183,6 +235,172 @@ pub fn login(
             )
         }
     }
+}
+
+/// The record beside `profile`'s password; none for a password stored before 0.3.0.
+pub fn load_guard(creds: &CredentialStore, profile: &str) -> Result<PasswordGuard, CliError> {
+    match creds.get(&config::guard_key(profile))? {
+        None => Ok(PasswordGuard::default()),
+        Some(raw) => serde_json::from_str(raw.expose()).map_err(|e| {
+            CliError::Other(format!(
+                "the record of profile `{profile}`'s last sign-in does not read ({e}); run \
+                 `rhd auth set-credential --profile {profile} --stdin --overwrite` to store the \
+                 password again"
+            ))
+        }),
+    }
+}
+
+fn save_guard(
+    creds: &CredentialStore,
+    profile: &str,
+    guard: &PasswordGuard,
+) -> Result<(), CliError> {
+    let json = serde_json::to_string(guard)
+        .map_err(|e| CliError::Other(format!("encoding the sign-in record: {e}")))?;
+    creds.set(&config::guard_key(profile), &Secret::new(json))
+}
+
+/// Store a password a person gave, and only then a record that is empty for it: if the
+/// second write fails, the record of the old password still holds it back, since its
+/// id is still the one beside it.
+fn store_new_password(
+    creds: &CredentialStore,
+    profile: &str,
+    secret: &Secret,
+) -> Result<(), CliError> {
+    creds.set(&config::password_key(profile), secret)?;
+    save_guard(creds, profile, &PasswordGuard::for_new_password()?)
+}
+
+/// Send the stored password once, through `pk_cli_auth::password_guard`, under the
+/// refresh lock, with what came of it recorded beside it. Without a `person`, a
+/// password with any record is not sent. With one, a record that needs a person lets
+/// it go out ([`Sender::Person`]); `retry` is the record `auth retry` was confirmed
+/// for. Every password rhd sends goes through here.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn guarded<T>(
+    load: &dyn Fn() -> Result<PasswordGuard, CliError>,
+    save: &dyn Fn(&PasswordGuard) -> Result<(), CliError>,
+    lock: &RefreshLock,
+    now: u64,
+    person: bool,
+    retry: Option<&PasswordBlock>,
+    profile: &str,
+    post: &dyn Fn() -> Result<T, Unsigned>,
+) -> Result<T, CliError> {
+    lock.hold(|| {
+        let mut guard = load()?;
+        let record = guard.record().cloned();
+        let sender = match (&record, retry) {
+            (_, Some(seen)) => Sender::Person(seen),
+            (Some(block), None) if !person => return Err(blocked(profile, block)),
+            (Some(block), None) if block.why == Why::NeedsPerson => Sender::Person(block),
+            _ => Sender::Run,
+        };
+        let taken = send_password(
+            &mut guard,
+            |g| g,
+            now,
+            sender,
+            |g| save(g),
+            |block| blocked(profile, block),
+            |_| post(),
+        )?;
+        // Robinhood took it: the record goes. A failed write leaves "outcome unknown"
+        // there, which only stops a login without a person; it fails no sign-in.
+        if let Err(e) = save(&guard) {
+            eprintln!("warning: the record of profile `{profile}`'s sign-in was not cleared: {e}");
+        }
+        Ok(taken)
+    })
+}
+
+/// The error of a run that sends nothing, since of what came of an earlier try.
+pub fn blocked(profile: &str, block: &PasswordBlock) -> CliError {
+    let retry = format!("`rhd auth retry --profile {profile}`");
+    let new = format!("`rhd auth set-credential --profile {profile} --stdin --overwrite`");
+    let way_on = match (block.why, &block.again_at) {
+        (Why::Refused, _) => format!(
+            "Robinhood answers \"Unable to log in\" also when it takes the client for a bot, so \
+             this does not prove the password wrong: check it at robinhood.com, then at the \
+             screen run {retry}; with another password, {new}"
+        ),
+        (Why::Locked, _) => format!(
+            "unlock the account with Robinhood first; then at the screen {retry}, or with \
+             another password {new}"
+        ),
+        (Why::NeedsPerson, _) => format!(
+            "at the screen, `rhd auth login --profile {profile}` approves the device or takes the code"
+        ),
+        (Why::OutcomeUnknown, Some(_)) => format!(
+            "`rhd auth login --profile {profile}` at the screen after that sends it once more, \
+             and {retry} now"
+        ),
+        (Why::OutcomeUnknown, None) => format!("at the screen, {retry} sends it once more"),
+    };
+    CliError::Auth(format!(
+        "the password stored for profile `{profile}` was sent on {}, and Robinhood {}; it was \
+         not sent again, since failed sign-ins can lock the account",
+        block.at,
+        block.why.said()
+    ))
+    .because(block.why.reason())
+    .with_remedy(way_on)
+}
+
+/// `auth retry`: send the stored password once more, after a person saw what came of
+/// the last try. With nothing on record it says so, and asks nothing.
+pub fn retry(
+    common: &CommonArgs,
+    store: &ConfigStore,
+    cfg: Config,
+    profile: &str,
+    args: &RetryArgs,
+) -> Result<(), CliError> {
+    let creds = CredentialStore::for_binary(config::BIN);
+    let Some(block) = load_guard(&creds, profile)?.record().cloned() else {
+        let done = RetryDone::nothing(creds.get(&config::token_key(profile))?.is_some(), None);
+        if common.json {
+            let v = serde_json::to_value(&done)
+                .map_err(|e| CliError::Other(format!("encoding the answer: {e}")))?;
+            pk_cli_core::output::json(&v);
+        } else if !common.quiet {
+            eprintln!(
+                "nothing to retry: no failed try holds back the password of profile `{profile}`"
+            );
+        }
+        return Ok(());
+    };
+    pk_cli_core::confirm::require_confirmable(
+        args.force,
+        common.interactive(),
+        "send the stored password once more",
+    )?;
+    pk_cli_core::confirm::confirm(
+        args.force,
+        &format!(
+            "The password was sent on {} and Robinhood {}. Send it once more? Failed sign-ins \
+             can lock the account, and Robinhood may ask to approve this device",
+            block.at,
+            block.why.said()
+        ),
+    )?;
+    let base = LoginArgs::default();
+    login(
+        common,
+        store,
+        cfg,
+        profile,
+        &LoginInput {
+            base: &base,
+            username: None,
+            code: None,
+            resume: false,
+            channel: Channel::Sms,
+            retry: Some(&block),
+        },
+    )
 }
 
 /// Prove the session works, then persist it.
@@ -997,7 +1215,22 @@ pub fn status(
             Err(_) => Ok(false),
         }
     });
-    s.emit(common.json);
+    let record = load_guard(&creds, profile)?.record().cloned();
+    match (&record, common.json) {
+        (Some(block), true) => {
+            let mut v = s.to_json();
+            v["password_block"] = serde_json::to_value(block.status())
+                .map_err(|e| CliError::Other(format!("encoding the status: {e}")))?;
+            pk_cli_core::output::json(&v);
+        }
+        (Some(block), false) => {
+            s.emit(false);
+            if !common.quiet {
+                eprintln!("{}", blocked(profile, block));
+            }
+        }
+        (None, _) => s.emit(common.json),
+    }
     Ok(())
 }
 
@@ -1182,9 +1415,13 @@ fn finish_logout(
         steps.failed("a half-finished login", e);
     }
     if forget {
+        // The record of the password's last try goes with it.
         steps.step(
             "the stored password",
-            delete(&config::password_key(profile)),
+            delete(&config::password_key(profile)).and_then(|had| {
+                delete(&config::guard_key(profile))?;
+                Ok(had)
+            }),
         );
         steps.step("the device token", delete(&config::device_key(profile)));
         // Every login shares this one, and nothing records whether `mcp --new-token` ran, so the
@@ -1384,7 +1621,7 @@ pub fn set_credential(
     if secret.is_empty() {
         return Err(CliError::Usage("the supplied password was empty".into()));
     }
-    creds.set(&key, &secret)?;
+    store_new_password(&creds, profile, &secret)?;
 
     // Make sure the profile exists, so `profiles list` shows what was just set.
     cfg.profiles.entry(profile.to_string()).or_default();
@@ -1436,7 +1673,7 @@ fn resolve_password(
         if secret.is_empty() {
             return Err(CliError::Usage("the supplied password was empty".into()));
         }
-        creds.set(&key, &secret)?;
+        store_new_password(creds, profile, &secret)?;
         return Ok(secret);
     }
 
@@ -1456,7 +1693,7 @@ fn resolve_password(
     if secret.is_empty() {
         return Err(CliError::Usage("the supplied password was empty".into()));
     }
-    creds.set(&key, &secret)?;
+    store_new_password(creds, profile, &secret)?;
     Ok(secret)
 }
 
@@ -1470,6 +1707,144 @@ fn prompt_line(label: &str) -> Result<String, CliError> {
         .read_line(&mut line)
         .map_err(|e| CliError::Other(format!("reading input: {e}")))?;
     Ok(line.trim().to_string())
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use std::cell::{Cell, RefCell};
+
+    use pk_cli_auth::password_guard::{PasswordGuard, Unsigned, Why, PAUSE_SECS};
+    use pk_cli_auth::refresh_lock::RefreshLock;
+    use pk_cli_core::{CliError, Reason};
+
+    use super::guarded;
+
+    /// A profile's record, the passwords sent, and what Robinhood answers.
+    struct World {
+        guard: RefCell<PasswordGuard>,
+        sent: Cell<u32>,
+        answer: Cell<Option<Why>>,
+    }
+
+    const T: u64 = 1_900_000_000;
+
+    impl World {
+        fn new() -> Self {
+            World {
+                guard: RefCell::new(PasswordGuard::for_new_password().unwrap()),
+                sent: Cell::new(0),
+                answer: Cell::new(None),
+            }
+        }
+
+        /// A login at `now`; `None` signs in.
+        fn login(&self, now: u64, person: bool) -> Result<(), CliError> {
+            self.send(now, person, None)
+        }
+
+        fn send(
+            &self,
+            now: u64,
+            person: bool,
+            retry: Option<&pk_cli_auth::password_guard::PasswordBlock>,
+        ) -> Result<(), CliError> {
+            guarded(
+                &|| Ok(self.guard.borrow().clone()),
+                &|g| {
+                    *self.guard.borrow_mut() = g.clone();
+                    Ok(())
+                },
+                &RefreshLock::for_test(),
+                now,
+                person,
+                retry,
+                "dummy",
+                &|| {
+                    self.sent.set(self.sent.get() + 1);
+                    match self.answer.get() {
+                        None => Ok(()),
+                        Some(why) => Err(Unsigned::because(
+                            why,
+                            CliError::Auth("no".into()).because(why.reason()),
+                        )),
+                    }
+                },
+            )
+        }
+
+        fn reason(&self, r: Result<(), CliError>) -> Option<Reason> {
+            r.err().and_then(|e| e.reason())
+        }
+    }
+
+    /// A refusal stops every later login: without a person at once, and with one until
+    /// `auth retry`; the remedy says a refusal may be Robinhood taking the client for a bot.
+    #[test]
+    fn a_refusal_is_sent_again_only_by_a_retry() {
+        let w = World::new();
+        w.answer.set(Some(Why::Refused));
+        assert_eq!(w.reason(w.login(T, false)), Some(Reason::PasswordRefused));
+        for person in [false, true] {
+            let e = w.login(T + 86_400, person).unwrap_err();
+            assert_eq!(e.reason(), Some(Reason::PasswordRefused));
+            assert!(e.remedy().unwrap().contains("bot"), "{e}");
+        }
+        assert_eq!(w.sent.get(), 1);
+        let block = w.guard.borrow().record().cloned().unwrap();
+        w.answer.set(None);
+        w.send(T + 86_400, true, Some(&block)).unwrap();
+        assert_eq!(w.sent.get(), 2);
+        assert!(w.guard.borrow().record().is_none());
+    }
+
+    /// An unknown outcome: never again without a person; with one, once more after the
+    /// pause, and then not by itself.
+    #[test]
+    fn an_unknown_outcome_waits_for_a_person_and_the_pause() {
+        let w = World::new();
+        w.answer.set(Some(Why::OutcomeUnknown));
+        w.login(T, false).unwrap_err();
+        assert!(w.login(T + PAUSE_SECS + 60, false).is_err());
+        assert!(w.login(T + PAUSE_SECS - 60, true).is_err());
+        assert_eq!(w.sent.get(), 1);
+        w.login(T + PAUSE_SECS + 60, true).unwrap_err();
+        assert_eq!(w.sent.get(), 2);
+        assert!(w.login(T + 400 * 86_400, true).is_err());
+        assert_eq!(w.sent.get(), 2);
+    }
+
+    /// A login that needs a person, tried without one, is not tried again without one;
+    /// a person's login sends it.
+    #[test]
+    fn a_device_approval_waits_for_a_person() {
+        let w = World::new();
+        w.answer.set(Some(Why::NeedsPerson));
+        assert_eq!(
+            w.reason(w.login(T, false)),
+            Some(Reason::PasswordNeedsPerson)
+        );
+        assert_eq!(
+            w.reason(w.login(T + 60, false)),
+            Some(Reason::PasswordNeedsPerson)
+        );
+        assert_eq!(w.sent.get(), 1);
+        w.answer.set(None);
+        w.login(T + 120, true).unwrap();
+        assert_eq!(w.sent.get(), 2);
+        assert!(w.guard.borrow().record().is_none());
+    }
+
+    /// A new password a person stores clears the record of the old one.
+    #[test]
+    fn a_new_password_is_sent() {
+        let w = World::new();
+        w.answer.set(Some(Why::Refused));
+        w.login(T, false).unwrap_err();
+        *w.guard.borrow_mut() = PasswordGuard::for_new_password().unwrap();
+        w.answer.set(None);
+        w.login(T + 60, false).unwrap();
+        assert_eq!(w.sent.get(), 2);
+    }
 }
 
 #[cfg(test)]
@@ -3027,6 +3402,7 @@ mod tests {
                 config::token_key("dummy-one"),
                 config::pending_key("dummy-one"),
                 config::password_key("dummy-one"),
+                config::guard_key("dummy-one"),
                 config::device_key("dummy-one"),
                 pk_cli_mcp::HTTP_TOKEN_ACCOUNT.to_string(),
             ]
@@ -3134,7 +3510,8 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert_eq!(tried, 5);
+        // Session, parked login, password and its record, device token, connector token.
+        assert_eq!(tried, 6);
         assert!(!kept.exists(), "the profile must be removed all the same");
         assert_eq!(err.exit_code(), 1, "{err}");
         let message = err.to_string();

@@ -174,7 +174,14 @@ fn drop_profile(
     if let Err(e) = delete(&config::pending_key(name)) {
         steps.failed("a half-finished login", e);
     }
-    steps.step("the stored password", delete(&config::password_key(name)));
+    // The record of the password's last try goes with it.
+    steps.step(
+        "the stored password",
+        delete(&config::password_key(name)).and_then(|had| {
+            delete(&config::guard_key(name))?;
+            Ok(had)
+        }),
+    );
     steps.step("the device token", delete(&config::device_key(name)));
     let browser = steps.browser(forget_browser);
     const ENTRY: &str = "this login's config entry";
@@ -366,7 +373,8 @@ mod tests {
             || Ok(true),
         )
         .unwrap_err();
-        assert_eq!(tried, 4);
+        // Session, parked login, password and its record, device token.
+        assert_eq!(tried, 5);
         assert_eq!(err.exit_code(), 5, "{err}");
         let message = err.to_string();
         for needle in [

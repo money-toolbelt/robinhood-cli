@@ -1,5 +1,41 @@
 # Changelog
 
+## v0.6.0 — unreleased
+
+Moves to cli-common v0.57.0, and is the first release under AGPL-3.0-only; v0.5.1 and earlier
+were published under MIT OR Apache-2.0. The stored password is not sent again after Robinhood
+refused it, and a login without a person starts no device approval and asks for no code.
+
+- Every password `rhd` sends goes through cli-common's `password_guard`, under the refresh lock,
+  with what came of the try kept in the keychain item `<profile>/password-guard` beside the
+  password.
+  - "Unable to log in with provided credentials" is a refusal, and the word "locked" in
+    Robinhood's message a lock: neither is sent again until `auth retry` or a new password.
+    Robinhood gives the same "Unable to log in" when it takes the client for a bot, so the
+    remedy says to check the password on robinhood.com and then `auth retry` at the screen.
+  - No answer after the post, or a 500, leaves the outcome unknown: one more `auth login` at a
+    terminal after 15 minutes, then none. 400, 403, 404, 429 and 502-504, an HTML page from
+    Robinhood's edge, or no connection judge nothing.
+- `auth login` without a terminal, or with `--non-interactive`, never sends a password with a
+  record. When Robinhood wants a device approval it does not start one, so no push or code goes
+  out, and the try is on record as needing a person (`password_needs_person`).
+- New: `auth retry` (`auth-retry/v1`) sends the stored password once more after asking; with
+  nothing on record it says so and asks nothing.
+- `auth status` shows `password_block`. `auth logout --forget` and `profiles remove` delete the
+  record with the password. Storing a password (`--stdin`, `--from-env`, the prompt,
+  `auth set-credential`) writes it first and a cleared record after it.
+- Profiles, `--profile`, `default_profile` and `$RHD_PROFILE` are unchanged in this release.
+
+### Rolling back to 0.5.1
+
+Run `rhd auth status --profile <NAME>` for each profile first. If one shows a `password_block`,
+store the right password (`auth set-credential --stdin --overwrite`): 0.5.1 keeps no record and
+sends the stored password on every `auth login`. Then install 0.5.1. It ignores the
+`<profile>/password-guard` items; `rhd auth logout --forget` of 0.6.0 removes them.
+
+**Way back to 0.6.0**: install it. A record 0.5.1 left in place is still read.
+
+
 ## v0.5.1 — 2026-11-03
 
 Moves to cli-common v0.27.0.

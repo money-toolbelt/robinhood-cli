@@ -76,6 +76,12 @@ pub fn browser_name(profile: &str) -> Result<pk_cli_core::StorageName, pk_cli_co
     pk_cli_core::StorageName::parse(profile)
 }
 
+/// What came of the last try of `profile`'s password (`pk_cli_auth::password_guard`), as
+/// JSON beside the password item.
+pub fn guard_key(profile: &str) -> String {
+    format!("{profile}/password-guard")
+}
+
 pub fn password_key(profile: &str) -> String {
     format!("{profile}/password")
 }

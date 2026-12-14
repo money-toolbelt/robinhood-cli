@@ -1,0 +1,72 @@
+{
+  "next": null,
+  "previous": null,
+  "results": [
+    {
+      "id": "00000000-0000-4000-8000-0000000000f1",
+      "account_number": "SAMPLE01",
+      "account_number_rhs": "SAMPLE01",
+      "split": {
+        "id": "00000000-0000-4000-8000-0000000000f5",
+        "old_instrument_id": "00000000-0000-4000-8000-000000000001",
+        "new_instrument_id": "00000000-0000-4000-8000-000000000001",
+        "effective_date": "2026-05-14",
+        "multiplier": "4.00000000000000",
+        "divisor": "1.00000000000000",
+        "direction": "forward",
+        "updated_at": "2026-05-15T17:26:00.000000Z"
+      },
+      "state": "paid",
+      "old_shares": "2.50000000000000",
+      "new_shares": "10.00000000000000",
+      "fractional_remainder": "0.00000000000000",
+      "updated_at": "2026-05-14T05:00:00.000000Z",
+      "paid_at": "2026-05-14T05:00:00.000000Z",
+      "is_primary_account": true
+    },
+    {
+      "id": "00000000-0000-4000-8000-0000000000f2",
+      "account_number": "SAMPLE01",
+      "account_number_rhs": "SAMPLE01",
+      "split": {
+        "id": "00000000-0000-4000-8000-0000000000f6",
+        "old_instrument_id": "00000000-0000-4000-8000-000000000002",
+        "new_instrument_id": "00000000-0000-4000-8000-000000000003",
+        "effective_date": "2026-03-10",
+        "multiplier": "1.00000000000000",
+        "divisor": "10.00000000000000",
+        "direction": "reverse",
+        "updated_at": "2026-03-11T17:00:00.000000Z"
+      },
+      "state": "paid",
+      "old_shares": "150.00000000000000",
+      "new_shares": "15.00000000000000",
+      "fractional_remainder": "0.00000000000000",
+      "updated_at": "2026-03-10T05:00:00.000000Z",
+      "paid_at": "2026-03-10T05:00:00.000000Z",
+      "is_primary_account": true
+    },
+    {
+      "id": "00000000-0000-4000-8000-0000000000f3",
+      "account_number": "SAMPLE01",
+      "account_number_rhs": "SAMPLE01",
+      "split": {
+        "id": "00000000-0000-4000-8000-0000000000f7",
+        "old_instrument_id": "00000000-0000-4000-8000-000000000001",
+        "new_instrument_id": "00000000-0000-4000-8000-000000000001",
+        "effective_date": "2021-04-15",
+        "multiplier": "10.00000000000000",
+        "divisor": "1.00000000000000",
+        "direction": "forward",
+        "updated_at": "2021-04-16T17:00:00.000000Z"
+      },
+      "state": "paid",
+      "old_shares": "1.00000000000000",
+      "new_shares": "10.00000000000000",
+      "fractional_remainder": "0.00000000000000",
+      "updated_at": "2021-04-15T05:00:00.000000Z",
+      "paid_at": "2021-04-15T05:00:00.000000Z",
+      "is_primary_account": true
+    }
+  ]
+}

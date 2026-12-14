@@ -132,6 +132,7 @@ fn nested_subcommand_help_renders() {
         ["transactions", "list"],
         ["transactions", "options"],
         ["transactions", "option-events"],
+        ["transactions", "splits"],
         ["transfers", "acats"],
         ["dividends", "list"],
         ["interest", "list"],
@@ -613,6 +614,15 @@ fn options_bad_date_is_a_usage_error() {
         .code(2);
 }
 
+/// The splits feed validates its dates before config, keychain, or network.
+#[test]
+fn splits_bad_date_is_a_usage_error() {
+    isolated("splitbaddate")
+        .args(["transactions", "splits", "--since", "06/30/2026"])
+        .assert()
+        .code(2);
+}
+
 /// The option-events feed validates its dates the same way — before
 /// config, keychain, or network.
 #[test]
@@ -643,6 +653,7 @@ fn the_all_accounts_flag_is_on_every_fan_out_read() {
         ["transactions", "list"],
         ["transactions", "options"],
         ["transactions", "option-events"],
+        ["transactions", "splits"],
     ] {
         rhd()
             .args(args)
@@ -664,6 +675,7 @@ fn all_accounts_conflicts_with_an_explicit_account() {
         vec!["transactions", "list", "--all-accounts"],
         vec!["transactions", "options", "--all-accounts"],
         vec!["transactions", "option-events", "--all-accounts"],
+        vec!["transactions", "splits", "--all-accounts"],
     ] {
         isolated("allacct")
             .args(&args)
@@ -784,6 +796,7 @@ fn a_read_without_credentials_is_an_auth_error() {
         ("noauthnw", &["net-worth"][..]),
         ("noauthopt", &["options", "positions"][..]),
         ("noauthevt", &["transactions", "option-events"][..]),
+        ("noauthsplit", &["transactions", "splits"][..]),
     ] {
         isolated(tag)
             .args(["-p", "rhdtestabsent"])

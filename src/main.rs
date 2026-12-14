@@ -435,6 +435,20 @@ enum TransactionsCmd {
         #[command(flatten)]
         accounts: AllAccounts,
     },
+    /// List stock splits paid into an account (split-payment-list/v1).
+    ///
+    /// What each split did to the account: its date, ratio (new shares for
+    /// old), direction, and the shares held before and after. Neither order
+    /// feed records a split. Reads one account: the default unless `-a`
+    /// names another; `--all-accounts` reads every account. The date filter
+    /// applies to the split's effective date, and a row with none is kept
+    /// whatever the range (docs/api.md §3.15).
+    Splits {
+        #[command(flatten)]
+        range: RangeArgs,
+        #[command(flatten)]
+        accounts: AllAccounts,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -702,6 +716,9 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                 Command::Transactions(TransactionsCmd::OptionEvents { range, accounts }) => {
                     commands::option_events::list(&ctx, range, accounts.all_accounts)
                 }
+                Command::Transactions(TransactionsCmd::Splits { range, accounts }) => {
+                    commands::splits::list(&ctx, range, accounts.all_accounts)
+                }
                 Command::Transfers(TransfersCmd::Acats { range }) => {
                     commands::transfers::acats(&ctx, range)
                 }
@@ -753,7 +770,8 @@ fn all_accounts(command: &Command) -> bool {
         | Command::Transactions(
             TransactionsCmd::List { accounts, .. }
             | TransactionsCmd::Options { accounts, .. }
-            | TransactionsCmd::OptionEvents { accounts, .. },
+            | TransactionsCmd::OptionEvents { accounts, .. }
+            | TransactionsCmd::Splits { accounts, .. },
         ) => accounts.all_accounts,
         _ => false,
     }
@@ -770,7 +788,8 @@ fn validate(command: &Command) -> Result<(), CliError> {
         Command::Transactions(
             TransactionsCmd::List { range, .. }
             | TransactionsCmd::Options { range, .. }
-            | TransactionsCmd::OptionEvents { range, .. },
+            | TransactionsCmd::OptionEvents { range, .. }
+            | TransactionsCmd::Splits { range, .. },
         )
         | Command::Transfers(TransfersCmd::Acats { range })
         | Command::Dividends(DividendsCmd::List { range })

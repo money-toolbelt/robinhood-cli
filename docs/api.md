@@ -1184,9 +1184,11 @@ join these too), `rhs_account_number` (only when unmatched),
 
 ### 3.14 Every account — `--all-accounts` — **UNVERIFIED-LIVE as a whole**
 
-Live so far (2026-10-05): the full accounts query (§3.2) and
+Live so far: the full accounts query (§3.2) and
 `/orders/?account_numbers=<n>` scoping to an additional individual
-account (§3.4). **Not yet live**: the installed build's fan-out end to end,
+account (§3.4), both 2026-10-05, and
+`/corp_actions/v2/split_payments/?account_numbers=<n>` scoping (§3.15,
+2026-12-14). **Not yet live**: the installed build's fan-out end to end,
 and `account_numbers` on `/options/orders/`, `/options/events/` and
 `/options/positions/` — the parameter the provider's web app sends there,
 but unproven here. The per-row verification below is what keeps an ignored
@@ -1197,7 +1199,8 @@ Because an unscoped order read answers for the default account only
 (§3.4), and the accounts listing itself hides managed and additional
 individual accounts unless asked (§3.2), "read everything" has to be built:
 `positions list`, `options positions`, `transactions list`, `transactions
-options` and `transactions option-events` take **`--all-accounts`**, which
+options`, `transactions option-events` and `transactions splits` take
+**`--all-accounts`**, which
 
 1. enumerates the login's accounts once (§3.2's full query) — every
    account with an `account_number` for the history reads (a closed account
@@ -1205,8 +1208,10 @@ options` and `transactions option-events` take **`--all-accounts`**, which
    reads;
 2. issues one scoped read per account: `account_number=<n>` on
    `/positions/`; `account_numbers=<n>` on `/orders/`, `/options/orders/`,
-   `/options/events/` and `/options/positions/` (the last two are the
-   parameter the provider's web app sends on those endpoints);
+   `/options/events/`, `/options/positions/` and
+   `/corp_actions/v2/split_payments/` (on `/options/events/` and
+   `/options/positions/` it is the parameter the provider's web app sends;
+   on the split payments it was seen scoping live, §3.15);
 3. **verifies every returned row names the account it was requested for** —
    its `account_number`, else the number in its `account` URL. A row for
    another account means the parameter was ignored; a row naming none
@@ -1226,6 +1231,49 @@ The fan-out is bounded — one pass over a handful of accounts, each read
 paginated under §3.1's cap — with no retry anywhere: a failed account read
 fails the command. `--all-accounts` conflicts with `-a/--account`, a usage error raised before the keychain or the network is
 touched; a profile's persisted default account is ignored under it.
+
+### 3.15 Split payments — `GET /corp_actions/v2/split_payments/` + instruments — **LIVE-VERIFIED (this project, 2026-12-14)**
+
+`rhd transactions splits` lists the stock splits paid into an account:
+one row per account per split. Neither order feed records a split, so a
+replay built on orders alone sells more shares than it bought after a
+forward split, or fewer after a reverse one. A consumer restates the
+account's lots by the ratio on the effective date.
+
+Live (2026-12-14):
+
+- Envelope: the §3.1 cursor envelope (`next`, `previous`, `results`).
+- Each row has `id`, `account_number`, `account_number_rhs` (a
+  nine-digit string, **not** the `account_number`), `state` (`paid` on
+  the rows read), `old_shares`, `new_shares`, `fractional_remainder`
+  (14-decimal strings; Robinhood accounts hold fractional shares, and the
+  remainder was `0` on the rows read), `updated_at`, `paid_at`, `is_primary_account`
+  (boolean), and `split`.
+- `split` has `id` (shared by every account the split was paid into),
+  `old_instrument_id`, `new_instrument_id` (the same instrument on every
+  live forward split), `effective_date`, `multiplier` and `divisor` (a
+  4-for-1 is `4` / `1`), `direction` (`forward`), and `updated_at`.
+- No row carries a ticker. Both instruments resolve through the batched
+  `/instruments/?ids=` read, as in §3.13.
+- Unscoped, the listing answers for the default account only, and
+  `account_numbers=<n>` scopes it to account `<n>`. `--all-accounts`
+  therefore fans out one scoped read per account (§3.14), with the same
+  per-row verification.
+
+The DTO (`split-payment-list/v1`) carries `id` (the payment row's id),
+`date` (the effective date), `state`, `direction`, `split_ratio` `{new, old}` (the family's corporate-action
+shape: `multiplier` is `new`, `divisor` is `old`), `corporate_action_id`
+(the split's id), `symbol` and `instrument_id` (after the split),
+`old_symbol` and `old_instrument_id` (only when the split changed the
+instrument), `old_shares`, `new_shares`, `fractional_remainder`, `paid_at`
+(the payment's date) and the account tags.
+
+**UNVERIFIED-LIVE:** a reverse split (`direction: reverse`, which the
+DTO passes through), a split onto a new instrument, a non-zero
+`fractional_remainder` and whether cash is paid for it, and a state other
+than `paid`. The public `/instruments/<id>/splits/` listing is not a
+substitute: read live for several widely held instruments with
+well-publicized splits, it missed most of them.
 
 ---
 

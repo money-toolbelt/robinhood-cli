@@ -50,6 +50,17 @@ fn isolated(tag: &str) -> Command {
     c
 }
 
+/// [`isolated`], with the login profile `p` configured (as 0.6 left one, stored under
+/// its own name) and named with `--profile`.
+fn as_profile(tag: &str) -> (Command, PathBuf) {
+    let config = scratch_config(tag);
+    std::fs::write(&config, r#"{"profiles":{"p":{}}}"#).expect("write config");
+    let mut c = rhd();
+    c.arg("--config").arg(&config).args(["--profile", "p"]);
+    c.env_remove("RHD_PROFILE").env_remove("RHD_ACCOUNT");
+    (c, config)
+}
+
 const GROUPS: &[&str] = &[
     "auth",
     "profiles",
@@ -110,7 +121,9 @@ fn nested_subcommand_help_renders() {
         ["profiles", "list"],
         ["profiles", "add"],
         ["profiles", "remove"],
-        ["profiles", "use"],
+        ["profiles", "rename"],
+        ["profiles", "leftovers"],
+        ["auth", "retry"],
         ["config", "set"],
         ["accounts", "list"],
         ["accounts", "get"],
@@ -280,25 +293,13 @@ fn the_help_says_what_happens_to_the_kept_profile() {
         .stdout(contains("kept browser profile"))
         .stdout(contains("first failure's code"))
         .stdout(contains("already cleared"));
-    rhd()
-        .args(["profiles", "remove", "--help"])
-        .assert()
-        .success()
-        .stdout(contains("kept browser"))
-        .stdout(contains("first failure's code"));
     // The command lists show the summary, on one line; the detail is above.
-    for (group, command, summary) in [
-        (
+    {
+        let (group, command, summary) = (
             "auth",
             "logout",
             "Clear the session and remove the kept browser profile",
-        ),
-        (
-            "profiles",
-            "remove",
-            "Remove a login profile, its credentials and its kept browser profile",
-        ),
-    ] {
+        );
         let out = rhd().args([group, "--help"]).assert().success();
         let text = String::from_utf8_lossy(&out.get_output().stdout).to_string();
         let row = text
@@ -310,8 +311,8 @@ fn the_help_says_what_happens_to_the_kept_profile() {
     }
 }
 
-/// A config that cannot be parsed says which login to log out when no flag does.
-/// Logout does not guess: it stops here, before the keychain, and says how to go on.
+/// A logout names its login with `--profile`, also when the config cannot be parsed:
+/// it does not guess, and stops before the keychain.
 #[test]
 fn logout_with_a_broken_config_asks_which_login() {
     let config = scratch_config("brokenlogout");
@@ -322,9 +323,9 @@ fn logout_with_a_broken_config_asks_which_login() {
         .arg(&config)
         .args(["auth", "logout"])
         .assert()
-        .code(1)
-        .stderr(contains("parsing"))
-        .stderr(contains("--profile <NAME>"));
+        .code(2)
+        .stderr(contains("--profile <NAME>"))
+        .stderr(contains("does not read"));
 }
 
 /// The Console snippet runs in the owner's own browser, so it must never change
@@ -337,41 +338,19 @@ fn the_console_snippet_stays_read_only() {
     assert!(!text.contains("removeItem"), "{text}");
 }
 
-/// A login whose name no kept browser profile can carry is refused before
-/// Chrome starts, and stores nothing. With `--fresh-profile` it gets as far as
-/// looking for Chrome, which is where this test stops (and no profile has been
-/// touched by then).
+/// A name that is no profile name is refused before anything else, a browser
+/// sign-in's included.
 #[test]
 fn a_profile_name_no_browser_profile_can_carry_is_refused() {
-    for name in ["has.dot", "has space"] {
-        let config = scratch_config("browsername");
-        let _ = std::fs::remove_file(&config);
-        let mut login = rhd();
-        login
-            .arg("--config")
-            .arg(&config)
-            .env_remove("RHD_ACCOUNT")
-            .env("RHD_PROFILE", name)
-            .env("RHD_CHROME", NO_CHROME);
-        login
-            .args(["auth", "login", "--browser"])
+    for name in ["has.dot", "has space", "Upper"] {
+        let (mut login, config) = as_profile("browsername");
+        login.env("RHD_CHROME", NO_CHROME);
+        let before = std::fs::read_to_string(&config).unwrap();
+        piped(login)
+            .args(["--profile", name, "auth", "login", "--browser"])
             .assert()
-            .code(2)
-            .stderr(contains("1 to 64"))
-            .stderr(contains("--fresh-profile"));
-        let mut fresh = rhd();
-        fresh
-            .arg("--config")
-            .arg(&config)
-            .env_remove("RHD_ACCOUNT")
-            .env("RHD_PROFILE", name)
-            .env("RHD_CHROME", NO_CHROME);
-        fresh
-            .args(["auth", "login", "--browser", "--fresh-profile"])
-            .assert()
-            .code(1)
-            .stderr(contains("RHD_CHROME"));
-        assert!(!config.exists(), "{name}: wrote config for a refused login");
+            .code(2);
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), before, "{name}");
     }
 }
 
@@ -387,14 +366,8 @@ fn a_profile_name_too_long_for_a_browser_profile_cannot_be_added() {
 /// stops at the missing Chrome, which also keeps it off the keychain.
 #[test]
 fn browser_takes_overwrite() {
-    let config = scratch_config("browseroverwrite");
-    let _ = std::fs::remove_file(&config);
-    let mut cmd = rhd();
-    cmd.arg("--config")
-        .arg(&config)
-        .env_remove("RHD_PROFILE")
-        .env_remove("RHD_ACCOUNT")
-        .env("RHD_CHROME", NO_CHROME);
+    let (mut cmd, _) = as_profile("browseroverwrite");
+    cmd.env("RHD_CHROME", NO_CHROME);
     piped(cmd)
         .args(["auth", "login", "--browser", "--overwrite"])
         .assert()
@@ -440,18 +413,11 @@ fn browser_refuses_every_other_source() {
     }
 }
 
-/// No Chrome is exit 1 naming the override variable and the DevTools
-/// fallback, and nothing is stored.
 #[test]
 fn browser_without_chrome_points_at_the_fallback() {
-    let config = scratch_config("browsernochrome");
-    let _ = std::fs::remove_file(&config);
-    let mut cmd = rhd();
-    cmd.arg("--config")
-        .arg(&config)
-        .env_remove("RHD_PROFILE")
-        .env_remove("RHD_ACCOUNT")
-        .env("RHD_CHROME", NO_CHROME);
+    let (mut cmd, config) = as_profile("browsernochrome");
+    cmd.env("RHD_CHROME", NO_CHROME);
+    let before = std::fs::read_to_string(&config).unwrap();
     let out = piped(cmd)
         .args(["--json", "auth", "login", "--browser"])
         .assert()
@@ -464,7 +430,11 @@ fn browser_without_chrome_points_at_the_fallback() {
         .as_str()
         .unwrap()
         .contains("RHD_CHROME"));
-    assert!(!config.exists(), "wrote config without a session");
+    assert_eq!(
+        std::fs::read_to_string(&config).unwrap(),
+        before,
+        "wrote config without a session"
+    );
 }
 
 // ------------------------------------------------- auth login --session-stdin
@@ -593,15 +563,14 @@ fn session_stdin_errors_use_the_family_error_dto() {
     assert_eq!(v["error"]["code"], "usage");
 }
 
-/// A token that says it has expired is refused locally (exit 3) — the
-/// proving read could only 401, and the remedy is reloading the page.
 #[test]
 fn an_expired_capture_never_reaches_the_network() {
     // An unsigned JWT whose payload is {"exp":1000000000} (2001), assembled
     // from its segments so no line reads as a credential to secret scanners.
     let claims = "eyJleHAiOjEwMDAwMDAwMDB9";
     let jwt = ["header", claims, "signature"].join(".");
-    piped(isolated("sessexpired"))
+    let (cmd, _) = as_profile("sessexpired");
+    piped(cmd)
         .args(["auth", "login", "--session-stdin"])
         .write_stdin(format!("Bearer {jwt}"))
         .assert()
@@ -820,8 +789,8 @@ fn profiles_list_is_empty_on_a_fresh_install() {
         .success();
     let v: serde_json::Value =
         serde_json::from_slice(&out.get_output().stdout).expect("profiles list emits JSON");
-    assert_eq!(v["schema"], "login-profile-list/v1");
-    assert_eq!(v["items"].as_array().map(Vec::len), Some(0));
+    assert_eq!(v["schema"], "profile-list/v1");
+    assert_eq!(v["profiles"].as_array().map(Vec::len), Some(0));
 }
 
 /// The multi-login safety rail, end to end through the binary: two profiles
@@ -868,18 +837,122 @@ fn naming_a_profile_resolves_the_ambiguity() {
         .code(3);
 }
 
+/// A name the config does not know is a usage error listing the profiles: no read
+/// guesses another.
 #[test]
 fn an_unknown_profile_is_not_found() {
     let cfg = scratch_config("unknown");
     std::fs::write(&cfg, r#"{"profiles":{"alice":{}}}"#).expect("write config");
-
     let mut c = rhd();
     c.env_remove("RHD_PROFILE").env_remove("RHD_ACCOUNT");
     c.arg("--config")
         .arg(&cfg)
-        .args(["-p", "carol", "positions", "list"])
+        .args(["--profile", "carol", "positions", "list"])
         .assert()
-        .code(4);
+        .code(2)
+        .stderr(contains("alice"));
+}
+
+/// Every account command names a profile: a lone one is never picked, and no variable
+/// or `default_profile` of 0.6 names one. Commands that act on no profile take none.
+#[test]
+fn there_is_no_default_profile() {
+    let cfg = scratch_config("nodefault");
+    std::fs::write(
+        &cfg,
+        r#"{"default_profile":"alice","profiles":{"alice":{}}}"#,
+    )
+    .expect("write config");
+    for args in [
+        &["positions", "list"][..],
+        &["accounts", "list"],
+        &["auth", "status"],
+        &["auth", "login"],
+        &["auth", "logout"],
+        &["auth", "retry", "--force"],
+    ] {
+        let mut c = rhd();
+        c.env("RHD_PROFILE", "alice").env("RHD_ACCOUNT", "1234");
+        let out = c
+            .arg("--config")
+            .arg(&cfg)
+            .args(["--json"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(said.contains("--profile"), "{args:?}: {said}");
+    }
+    for args in [&["profiles", "list"][..], &["config", "show"], &["info"]] {
+        let mut c = rhd();
+        c.arg("--config").arg(&cfg).args(args).assert().success();
+    }
+    let mut c = rhd();
+    c.arg("--config")
+        .arg(&cfg)
+        .args(["--profile", "alice", "profiles", "list"])
+        .assert()
+        .code(2);
+}
+
+/// A `default_profile` of 0.6 changes nothing, and the next write drops it.
+#[test]
+fn a_default_profile_of_0_6_goes_at_the_next_write() {
+    let cfg = scratch_config("olddefault");
+    std::fs::write(
+        &cfg,
+        r#"{"default_profile":"alice","profiles":{"alice":{"username":"owner1@example.com"}}}"#,
+    )
+    .expect("write config");
+    let mut c = rhd();
+    c.arg("--config")
+        .arg(&cfg)
+        .args(["config", "set", "alice.account", "1010101010"])
+        .assert()
+        .success();
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    assert!(!text.contains("default_profile"), "{text}");
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["profiles"]["alice"]["username"], "owner1@example.com");
+    assert_eq!(v["profiles"]["alice"]["account"], "1010101010");
+}
+
+/// A profile name of 0.6 with capitals is renamed to lower case on the first run,
+/// keeping its storage name (its keychain items); `config show` only says so.
+#[test]
+fn a_0_6_name_with_capitals_is_renamed_and_keeps_its_items() {
+    let cfg = scratch_config("oldname");
+    std::fs::write(&cfg, r#"{"profiles":{"Spouse":{"account":"1010101010"}}}"#)
+        .expect("write config");
+    let before = std::fs::read_to_string(&cfg).unwrap();
+    let mut c = rhd();
+    let out = c
+        .arg("--config")
+        .arg(&cfg)
+        .args(["config", "show", "--json", "--quiet"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("renamed `spouse` by the next command"));
+    assert_eq!(std::fs::read_to_string(&cfg).unwrap(), before);
+    let mut c = rhd();
+    let out = c
+        .arg("--config")
+        .arg(&cfg)
+        .args(["--quiet", "profiles", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("`Spouse` is now `spouse`"));
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+    assert_eq!(v["profiles"]["spouse"]["storage_name"], "Spouse", "{v}");
+    assert_eq!(v["profiles"]["spouse"]["account"], "1010101010", "{v}");
 }
 
 /// Regression: the global `-a/--account` must reach `auth status`, not just
@@ -925,24 +998,19 @@ fn the_account_flag_reaches_auth_status() {
     );
 }
 
+/// A profile's key is set on a profile that was added; `config set` adds none.
 #[test]
 fn config_roundtrips_a_profile_key() {
     let cfg = scratch_config("configset");
     let _ = std::fs::remove_file(&cfg);
-
-    rhd()
-        .arg("--config")
-        .arg(&cfg)
-        .args(["config", "set", "spouse.account", "1010101010"])
-        .assert()
-        .success();
-
-    let out = rhd()
-        .arg("--config")
-        .arg(&cfg)
-        .args(["config", "show", "--json"])
-        .assert()
-        .success();
+    let run = |args: &[&str]| {
+        let mut c = rhd();
+        c.arg("--config").arg(&cfg).args(args).assert()
+    };
+    run(&["config", "set", "spouse.account", "1010101010"]).code(2);
+    run(&["profiles", "add", "spouse"]).success();
+    run(&["config", "set", "spouse.account", "1010101010"]).success();
+    let out = run(&["config", "show", "--json"]).success();
     let v: serde_json::Value =
         serde_json::from_slice(&out.get_output().stdout).expect("config show emits JSON");
     assert_eq!(v["profiles"]["spouse"]["account"], "1010101010");

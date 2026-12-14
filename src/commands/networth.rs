@@ -101,7 +101,7 @@ pub(crate) struct Holding {
     instrument: String,
 }
 
-/// `explicit_account` is the `-a` flag / `RHD_ACCOUNT` env for **this
+/// `explicit_account` is the `-a` flag for **this
 /// invocation** — never the profile's persisted default account.
 ///
 /// That distinction is deliberate and load-bearing: every other read

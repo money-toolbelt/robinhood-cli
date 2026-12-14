@@ -5,7 +5,7 @@ use pk_cli_config::ConfigStore;
 use pk_cli_core::info::{AuthInfo, CliInfo};
 use pk_cli_core::{output, CliError, CommonArgs};
 
-use crate::config::{Config, Profile, BIN, REPO};
+use crate::config::{Config, BIN, REPO};
 
 /// `rhd info` — machine discovery (`cli-info/v1`).
 pub fn info(json_mode: bool) -> Result<(), CliError> {
@@ -64,7 +64,7 @@ pub enum ConfigOp<'a> {
 pub fn config(
     common: &CommonArgs,
     store: &ConfigStore,
-    mut cfg: Config,
+    cfg: Config,
     op: ConfigOp<'_>,
 ) -> Result<(), CliError> {
     match op {
@@ -82,20 +82,18 @@ pub fn config(
             Ok(())
         }
         ConfigOp::Set(key, value) => {
-            match parse_key(key)? {
-                Key::DefaultProfile => cfg.default_profile = Some(value.to_string()),
-                Key::Username(p) => profile_mut(&mut cfg, p).username = Some(value.to_string()),
-                Key::Account(p) => profile_mut(&mut cfg, p).account = Some(value.to_string()),
-            }
-            store.save(&cfg)
+            let key = parse_key(key)?;
+            store.update(|cfg: &mut Config| match key {
+                Key::Username(p) => cfg.update_profile(p, |e| e.username = Some(value.to_string())),
+                Key::Account(p) => cfg.update_profile(p, |e| e.account = Some(value.to_string())),
+            })
         }
         ConfigOp::Unset(key) => {
-            match parse_key(key)? {
-                Key::DefaultProfile => cfg.default_profile = None,
-                Key::Username(p) => profile_mut(&mut cfg, p).username = None,
-                Key::Account(p) => profile_mut(&mut cfg, p).account = None,
-            }
-            store.save(&cfg)
+            let key = parse_key(key)?;
+            store.update(|cfg: &mut Config| match key {
+                Key::Username(p) => cfg.update_profile(p, |e| e.username = None),
+                Key::Account(p) => cfg.update_profile(p, |e| e.account = None),
+            })
         }
     }
 }
@@ -104,14 +102,17 @@ pub fn config(
 /// can address several logins: `spouse.account`.
 #[derive(Debug)]
 enum Key<'a> {
-    DefaultProfile,
     Username(&'a str),
     Account(&'a str),
 }
 
 fn parse_key(key: &str) -> Result<Key<'_>, CliError> {
     if key == "default_profile" {
-        return Ok(Key::DefaultProfile);
+        return Err(CliError::Usage(
+            "there is no default profile: every command that reads an account names one with \
+             `--profile <NAME>`"
+                .into(),
+        ));
     }
     if let Some((profile, field)) = key.split_once('.') {
         if profile.is_empty() {
@@ -129,13 +130,8 @@ fn parse_key(key: &str) -> Result<Key<'_>, CliError> {
         };
     }
     Err(CliError::Usage(format!(
-        "unknown config key `{key}` (known: default_profile, <profile>.username, \
-         <profile>.account)"
+        "unknown config key `{key}` (known: <profile>.username, <profile>.account)"
     )))
-}
-
-fn profile_mut<'a>(cfg: &'a mut Config, name: &str) -> &'a mut Profile {
-    cfg.profiles.entry(name.to_string()).or_default()
 }
 
 #[cfg(test)]
@@ -144,10 +140,8 @@ mod tests {
 
     #[test]
     fn dotted_keys_address_a_named_login() {
-        assert!(matches!(
-            parse_key("default_profile"),
-            Ok(Key::DefaultProfile)
-        ));
+        // There is no default profile any more.
+        assert_eq!(parse_key("default_profile").unwrap_err().exit_code(), 2);
         assert!(matches!(
             parse_key("spouse.account"),
             Ok(Key::Account("spouse"))
@@ -162,7 +156,7 @@ mod tests {
     fn unknown_keys_are_usage_errors_that_name_the_alternatives() {
         let err = parse_key("nope").unwrap_err();
         assert_eq!(err.exit_code(), 2);
-        assert!(err.to_string().contains("default_profile"));
+        assert!(err.to_string().contains("<profile>.account"));
 
         let err = parse_key("spouse.password").unwrap_err();
         assert_eq!(err.exit_code(), 2);
@@ -172,14 +166,20 @@ mod tests {
         assert_eq!(parse_key(".username").unwrap_err().exit_code(), 2);
     }
 
-    /// `config set` creates the profile if it doesn't exist yet, so the two
-    /// ways of adding a login (`profiles add` and `config set`) agree.
+    /// `config set` changes a profile that was added, and makes none: `profiles add`
+    /// is the one way to add a login.
     #[test]
-    fn setting_a_profile_key_creates_the_profile() {
+    fn setting_a_profile_key_needs_the_profile() {
         let mut cfg = Config::default();
-        profile_mut(&mut cfg, "spouse").account = Some("123".into());
+        let e = cfg
+            .update_profile("spouse", |p| p.account = Some("123".into()))
+            .unwrap_err();
+        assert_eq!(e.exit_code(), 2, "{e}");
+        cfg.add_profile("spouse");
+        cfg.update_profile("spouse", |p| p.account = Some("123".into()))
+            .unwrap();
         assert_eq!(
-            cfg.profiles.get("spouse").unwrap().account.as_deref(),
+            cfg.profile("spouse").unwrap().account.as_deref(),
             Some("123")
         );
     }

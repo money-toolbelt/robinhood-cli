@@ -157,23 +157,49 @@ impl Source for LiveSource {
     }
 }
 
+/// How the toolset finds its profile.
+enum Chosen {
+    /// Once, before the server starts.
+    Settled(Result<String, CliError>),
+    /// At each call.
+    Asked(Box<dyn Fn() -> Result<String, CliError> + Send + Sync>),
+}
+
 /// The toolset `rhd mcp` serves.
 pub struct RobinhoodTools<S: Source> {
     source: S,
-    /// The login profile the source reads, named in the sign-in remedy, or
-    /// why none could be chosen (several and no default, or an unknown
-    /// name). That fails each call rather than the server's start, so the
-    /// user hears it through Claude instead of from a server that never ran.
-    profile: Result<String, CliError>,
+    /// The login profile the source reads, asked at each call: its name now, for
+    /// the sign-in remedy, or why there is none (no `--profile`, a name that is not
+    /// configured, or a profile removed since the start). That fails each call
+    /// rather than the server's start, so the user hears it through Claude instead
+    /// of from a server that never ran.
+    profile: Chosen,
+    /// The name the last call found, for the sign-in remedy.
+    named: std::sync::Mutex<Option<String>>,
     /// Today, for the year-to-date default; a parameter so tests can pin it.
     today: fn() -> Civil,
 }
 
 impl<S: Source> RobinhoodTools<S> {
+    /// A server whose profile is settled: the definitions, and tests.
     pub fn new(source: S, profile: Result<String, CliError>) -> Self {
+        Self::with_profile(source, Chosen::Settled(profile))
+    }
+
+    /// A server that asks `profile` at each call (`rhd mcp`, over cli-common's
+    /// `Pinned`).
+    pub fn pinned(
+        source: S,
+        profile: impl Fn() -> Result<String, CliError> + Send + Sync + 'static,
+    ) -> Self {
+        Self::with_profile(source, Chosen::Asked(Box::new(profile)))
+    }
+
+    fn with_profile(source: S, profile: Chosen) -> Self {
         Self {
             source,
             profile,
+            named: std::sync::Mutex::new(None),
             today: dates::today,
         }
     }
@@ -192,7 +218,8 @@ impl<S: Source> RobinhoodTools<S> {
     /// A provider failure as a tool error; a sign-in failure names the
     /// browser login for this profile.
     fn err(&self, e: CliError) -> ToolError {
-        let profile = self.profile.as_deref().unwrap_or("<NAME>");
+        let named = self.named.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let profile = named.as_deref().unwrap_or("<NAME>");
         let login = format!("rhd auth login --browser --overwrite --profile {profile}");
         match e {
             CliError::Auth(m) if m.contains(crate::client::SIGN_IN_MAY_NOT_HELP) => {
@@ -219,18 +246,19 @@ impl<S: Source> RobinhoodTools<S> {
     }
 }
 
-/// The error for a profile that could not be chosen, keeping its kind: usage
-/// for several profiles and no default, not found for an unknown name.
+/// The error for a profile that could not be chosen, keeping its kind: usage for
+/// none named or an unknown name, which every command treats alike, and other for a
+/// profile removed since the server started.
 fn unchosen(why: &CliError) -> ToolError {
     let lead = "no Robinhood login profile could be chosen";
-    match why {
-        CliError::Usage(m) => ToolError::usage(format!("{lead}: {m}")),
-        CliError::NotFound(m) => ToolError::not_found(format!("{lead}: {m}")),
-        other => ToolError::other(format!("{lead}: {other}")),
+    match why.exit_code() {
+        2 => ToolError::usage(format!("{lead}: {}", why.message())),
+        4 => ToolError::not_found(format!("{lead}: {}", why.message())),
+        _ => ToolError::other(format!("{lead}: {why}")),
     }
     .with_fix(
-        "Ask the user to choose one with `rhd profiles use <NAME>` in a terminal, or to start \
-         the server as `rhd mcp --profile <NAME>`, then call the tool again",
+        "No argument of a tool changes this: ask the user to start the server as `rhd mcp \
+         --profile <NAME>`, with a name `rhd profiles list` shows, then call the tool again",
     )
 }
 
@@ -458,9 +486,12 @@ impl<S: Source> Toolset for RobinhoodTools<S> {
     }
 
     async fn call(&self, name: &str, args: Value) -> Result<ToolOutput, ToolError> {
-        if let Err(why) = &self.profile {
-            return Err(unchosen(why));
-        }
+        let chosen = match &self.profile {
+            Chosen::Settled(Ok(chosen)) => chosen.clone(),
+            Chosen::Settled(Err(why)) => return Err(unchosen(why)),
+            Chosen::Asked(ask) => ask().map_err(|why| unchosen(&why))?,
+        };
+        *self.named.lock().unwrap_or_else(|e| e.into_inner()) = Some(chosen);
         match name {
             PORTFOLIO_TOOL => self.portfolio(parse_args(args)?).await,
             ACTIVITY_TOOL => self.activity(parse_args(args)?).await,

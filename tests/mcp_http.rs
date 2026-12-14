@@ -189,8 +189,8 @@ fn the_worker_gets_the_three_read_only_tools_with_the_token_only() {
         .collect();
     assert_eq!(names, TOOLS);
 
-    // A call goes through to the tool, which cannot choose between the two
-    // profiles and says so before any keychain read.
+    // A call goes through to the tool. The server was started without --profile, and
+    // a profile is never picked, so the call says to name one, before any keychain read.
     let (_, call) = s.post(
         Some(TOKEN),
         json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
@@ -199,7 +199,7 @@ fn the_worker_gets_the_three_read_only_tools_with_the_token_only() {
     assert_eq!(call["result"]["isError"], true, "{call}");
     let text = call["result"]["content"][0]["text"].as_str().unwrap();
     assert!(
-        text.starts_with("usage:") && text.contains("several login profiles"),
+        text.starts_with("usage:") && text.contains("--profile"),
         "{text}"
     );
 }

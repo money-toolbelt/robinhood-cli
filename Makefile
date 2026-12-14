@@ -23,11 +23,13 @@ release:
 	$(CARGO) build --release
 	@$(SIGN)
 
+# `test-keys` gives the black-box tests their keychain in files; a release has none.
 test:
-	$(CARGO) test --all
+	$(CARGO) test --all --features test-keys
 
 lint:
-	$(CARGO) clippy --all-targets -- -D warnings
+	$(CARGO) clippy --all-targets --features test-keys -- -D warnings
+	$(CARGO) clippy -- -D warnings
 
 fmt:
 	$(CARGO) fmt --all
@@ -77,6 +79,13 @@ smoke: release
 	./target/release/$(BIN) --help > /dev/null
 	./target/release/$(BIN) info > /dev/null
 	./target/release/$(BIN) mcp --list-tools > /dev/null
-	./target/release/$(BIN) profiles list --json > /dev/null
+	@mkdir -p target/smoke && HOME=$(CURDIR)/target/smoke XDG_CONFIG_HOME=$(CURDIR)/target/smoke \
+		./target/release/$(BIN) profiles list --json > /dev/null
+	@code=0; grep -aq RHD_TEST_KEYS ./target/release/$(BIN) || code=$$?; \
+		test $$code -eq 1 || { echo "smoke: the plain build holds RHD_TEST_KEYS, or grep failed"; exit 1; }
+	@set +e; HOME=$(CURDIR)/target/smoke XDG_CONFIG_HOME=$(CURDIR)/target/smoke \
+		./target/release/$(BIN) positions list >/dev/null 2>&1; code=$$?; set -e; \
+		test $$code -eq 2 || { echo "smoke: an account command without --profile is not exit 2"; exit 1; }
+	@echo "smoke ok"
 
 verify: fmt-check lint test smoke

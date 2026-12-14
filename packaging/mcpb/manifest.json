@@ -2,9 +2,9 @@
   "manifest_version": "0.3",
   "name": "rhd",
   "display_name": "Robinhood (rhd)",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Read-only access to your own Robinhood net worth, positions, activity and tax documents, through the open-source rhd CLI.",
-  "long_description": "Ask Claude about your Robinhood accounts: net worth and what you hold, what happened over a period (stock trades, dividends, cash interest), and which statements and tax forms exist. Three read-only tools, robinhood_portfolio, robinhood_activity and robinhood_documents; nothing can trade, transfer or change your account. Values cover cash and stocks/ETFs; options and crypto are not included. The extension asks for no password: Robinhood sign-in is through a browser, so first install the rhd CLI and run `rhd auth login --browser` in a terminal. That stores the session in your OS keychain, and the bundled rhd reads it from there and refreshes it in place. With several login profiles, it uses the default one (`rhd profiles use <NAME>`). On macOS the first call asks for keychain access; choose Always Allow. Unofficial; not affiliated with Robinhood Markets.",
+  "long_description": "Ask Claude about your Robinhood accounts: net worth and what you hold, what happened over a period (stock trades, dividends, cash interest), and which statements and tax forms exist. Three read-only tools, robinhood_portfolio, robinhood_activity and robinhood_documents; nothing can trade, transfer or change your account. Values cover cash and stocks/ETFs; options and crypto are not included. The extension asks for no password, only the rhd profile (one Robinhood login) its tools act for: Robinhood sign-in is through a browser, so first install the rhd CLI, add the profile with `rhd profiles add <NAME>`, and run `rhd --profile <NAME> auth login --browser` in a terminal. That stores the session in your OS keychain, and the bundled rhd reads it from there and refreshes it in place. With several login profiles, it uses the default one (`rhd profiles use <NAME>`). On macOS the first call asks for keychain access; choose Always Allow. Unofficial; not affiliated with Robinhood Markets.",
   "author": {
     "name": "piekstra",
     "url": "https://github.com/piekstra"
@@ -23,17 +23,25 @@
     "entry_point": "server/rhd",
     "mcp_config": {
       "command": "${__dirname}/server/rhd",
-      "args": ["mcp"],
+      "args": ["mcp", "--profile", "${user_config.profile}"],
       "platform_overrides": {
         "win32": {
           "command": "${__dirname}/server/rhd.exe",
-          "args": ["mcp"]
+          "args": ["mcp", "--profile", "${user_config.profile}"]
         },
         "linux": {
           "command": "${__dirname}/server/linux/rhd",
-          "args": ["mcp"]
+          "args": ["mcp", "--profile", "${user_config.profile}"]
         }
       }
+    }
+  },
+  "user_config": {
+    "profile": {
+      "type": "string",
+      "title": "rhd profile",
+      "description": "The rhd login profile (one Robinhood login) the tools act for: a name from `rhd profiles list`.",
+      "required": true
     }
   },
   "tools": [

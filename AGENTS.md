@@ -89,13 +89,20 @@ for Chrome under a temp root (`Launch::profile_root`).
 ## The two kinds of "account" — do not conflate
 
 1. **Profile** = a *login*. Household members have separate Robinhood
-   accounts. Selected with `-p/--profile` (env `RHD_PROFILE`). Each profile
-   has its own keychain entries, namespaced `<profile>/password`,
-   `<profile>/password-guard` (what came of the last try of the stored password),
-   `<profile>/token`, `<profile>/device`, `<profile>/pending`.
+   accounts. Named with `--profile <NAME>` (`ProfileArg`) on every command that
+   reads an account; there is no default, no variable and no lone-profile pick
+   (`require_without_adopt`). `profiles …`, `config …`, `info`, `completions` and
+   `self-update` refuse it. Each profile's items are named by its storage name
+   (`config::storage`): `<storage>/password`, `<storage>/password-guard` (what
+   came of the last try of the stored password), `<storage>/token`,
+   `<storage>/device`, `<storage>/pending`. A storage name with a `.` (profiles
+   added since 0.7.0) is kept in the vault, one without (profiles of 0.6, which
+   keep their own name) in the keychain (`creds::Creds`). Tests use the files
+   store of feature `test-keys` (`RHD_TEST_KEYS=1`); no release build has it,
+   which `make smoke` and the release job check.
 2. **Account** = a *brokerage account inside one login* (individual, joint,
-   IRA…). Selected with the family-standard `-a/--account` (env
-   `RHD_ACCOUNT`).
+   IRA…). Selected with the family-standard `-a/--account`, else the profile's
+   `account` setting, which a person sets; no variable.
 
 Note the word "profile" is overloaded: `cli-common` uses it for domain
 vocabularies (`documents/v1`), which `info --json` reports under `profiles`.
@@ -137,8 +144,9 @@ each call, not the server.
 - Budget: the three definitions stay under 8,000 characters together
   (`the_definitions_stay_small` prints each size). Shorten a description
   before adding a field.
-- Releases attach `rhd-<version>.mcpb`, a Claude Desktop extension with no
-  settings: it reads the keychain session of the default profile.
+- Releases attach `rhd-<version>.mcpb`, a Claude Desktop extension with one
+  setting, the profile, passed as `rhd mcp --profile <NAME>`; a server started
+  without one fails each call with a usage error.
 - `rhd mcp --http --port <PORT>` (pk-cli-mcp's `http` feature) serves the
   same tools on 127.0.0.1 behind a bearer token for the deploy-your-own
   connector's home module (`HOME_ROBINHOOD`); `tests/mcp_http.rs` drives it
@@ -264,7 +272,7 @@ and a rate-limited one.
   (`TeardownSteps`). The config entry is the one exception: it goes last, only once
   the rest is clear, because `profiles remove` and a logout that names no login find
   it there. `auth logout` loads the config itself (`auth_logout`, `logout_target`): a
-  name from `--profile` or `RHD_PROFILE` runs every step whether the config cannot be
+  name from `--profile` runs every step whether the config cannot be
   parsed or does not know it, since a failed first sign-in leaves a profile under such
   a name, and without a name it refuses rather than guess. Reads stay strict
   (`Config::require_profile`).

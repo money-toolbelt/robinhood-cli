@@ -142,7 +142,7 @@ goes last, only once the rest is clear, so the retry can find the login. The bro
 profile is refused while a sign-in or a Chrome is using it, or when the path is a
 symlink or another user's; on its own that is exit 1.
 
-A logout that names a login with `--profile` or `RHD_PROFILE` runs every step even if
+A logout that names a login with `--profile` runs every step even if
 the config does not know that name and says so, because a failed first sign-in leaves
 a kept profile under a name the config never recorded. Reads of that name stay
 refused.

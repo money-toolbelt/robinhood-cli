@@ -1,5 +1,39 @@
 # Changelog
 
+## v0.7.0 — unreleased
+
+Every command that reads an account names its login with `--profile <NAME>`. There is no
+default profile, a lone profile is never picked, and no variable names one.
+
+- Without `--profile` an account command exits 2 and lists the profiles; a name the config
+  does not know is the same usage error. `profiles …`, `config …`, `info`, `completions` and
+  `self-update` take no `--profile`. `-p` is gone.
+- `default_profile` in the config changes nothing and is dropped at the next write. `rhd
+  profiles use`, `$RHD_PROFILE` and `$RHD_ACCOUNT` are gone. The brokerage account is `-a`,
+  else the profile's `account` setting, which a person sets.
+- `rhd mcp` acts for the profile of `rhd mcp --profile <NAME>`, followed through a rename;
+  started without one, each tool call is a usage error that says so, and once that profile is
+  removed each call is refused (exit 1 kind `other`) until the server is started again. The Claude Desktop extension asks for the profile.
+- Profiles come from cli-common: `profiles list|add|rename|remove|leftovers`
+  (`profile-list/v1`). `profiles add` takes a name only; `config set <NAME>.username` sets the
+  username. A profile added now keeps its sign-in in the vault under its storage name
+  (`<name>.<16 hex digits>`); a profile of 0.6 keeps its keychain items under its own name, also
+  after a rename.
+- A profile name of 0.6 with capitals is renamed to lower case on the first run, keeping its
+  sign-in, and the run says so; `config show` reports it without making it.
+
+### Rolling back to 0.6.0
+
+With only profiles of 0.6, install 0.6.0: the config 0.7.0 writes is one 0.6.0 reads, and the
+keychain items were not moved. Pass `--profile` as before, or set `default_profile` again.
+
+Adding a profile under 0.7.0 marks the config so that 0.6.0 refuses it, and keeps the file as it
+was beside it as `config.json.before-storage-names`. Remove such profiles first (`rhd profiles
+remove <NAME>`; 0.6.0 cannot read their vault entries), then put that file back as
+`config.json` and install 0.6.0.
+
+**Way back to 0.7.0**: install it. It reads the config of 0.6.0 as on the first upgrade.
+
 ## v0.6.0 — unreleased
 
 Moves to cli-common v0.57.0, and is the first release under AGPL-3.0-only; v0.5.1 and earlier

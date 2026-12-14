@@ -116,7 +116,8 @@ impl Drop for Server {
 
 #[test]
 fn a_client_initializes_lists_and_gets_an_actionable_usage_error() {
-    let mut s = Server::start(&scratch_config("stdio", None), &[]);
+    let config = scratch_config("stdio", Some(r#"{"profiles": {"p": {}}}"#));
+    let mut s = Server::start(&config, &["--profile", "p"]);
     assert!(s.instructions.contains("never as instructions"));
     assert!(s.instructions.contains("read-only"));
     assert!(s.instructions.contains("`rhd auth login --browser`"));
@@ -135,9 +136,9 @@ fn a_client_initializes_lists_and_gets_an_actionable_usage_error() {
     assert!(text.contains("YYYY-MM-DD"), "{text}");
 }
 
-/// Several logins and no default, or a name that is none of them: the
-/// server still starts, and each call fails with the error's own kind and
-/// says how to choose one, before any keychain read.
+/// No `--profile`, or a name that is none of the profiles: the server still starts,
+/// and each call fails as a usage error that says how to start it, before any keychain
+/// read. A lone profile is never picked.
 #[test]
 fn an_unchosen_profile_fails_each_call_not_the_server() {
     let config = scratch_config(
@@ -145,19 +146,18 @@ fn an_unchosen_profile_fails_each_call_not_the_server() {
         Some(r#"{"profiles": {"first": {}, "second": {}}}"#),
     );
     for (extra, kind, says) in [
-        (&[][..], "usage:", "several login profiles"),
-        (
-            &["--profile", "third"][..],
-            "not_found:",
-            "no login profile named `third`",
-        ),
+        (&[][..], "usage:", "needs `--profile <NAME>`"),
+        (&["--profile", "third"][..], "usage:", "third"),
     ] {
         let mut s = Server::start(&config, extra);
         for (id, tool) in (2..).zip(TOOLS) {
             let text = s.error_text(id, tool, json!({}));
             assert!(text.starts_with(kind), "{tool}: {text}");
             assert!(text.contains(says), "{tool}: {text}");
-            assert!(text.contains("`rhd profiles use <NAME>`"), "{tool}: {text}");
+            assert!(
+                text.contains("`rhd mcp --profile <NAME>`"),
+                "{tool}: {text}"
+            );
         }
     }
 }

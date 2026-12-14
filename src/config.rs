@@ -9,11 +9,13 @@
 //! 1. **Profiles** — separate *logins*. A household has several Robinhood
 //!    accounts belonging to different people; each is its own username,
 //!    password, device token, and OAuth session. Selected with
-//!    `-p/--profile <NAME>` (env `RHD_PROFILE`).
+//!    `-p/--profile <NAME>`, which every command that reads an account requires:
+//!    no default, no variable, and a lone profile is never picked.
 //! 2. **Accounts** — the brokerage accounts *inside* one login. A single
 //!    Robinhood login can hold an individual account, a joint account, an IRA,
 //!    and so on, each with its own account number. Selected with the family's
-//!    standard `-a/--account <ID>` (env `RHD_ACCOUNT`), per SPEC v1 §1.1.
+//!    standard `-a/--account <ID>`, else the profile's `account` setting, which a
+//!    person sets (`rhd profiles` and `config`); no variable chooses one.
 //!
 //! So `rhd -p spouse -a 1234567890 positions list` means "the login named
 //! `spouse`, and within it the brokerage account ending 7890".
@@ -31,13 +33,19 @@
 //!
 //! Only non-secret preferences land on disk. Everything that authenticates —
 //! password, OAuth access/refresh token, device token, and any parked
-//! mid-challenge login state — lives in the OS keychain under
-//! `piekstra.rhd`, keyed by profile (see [`password_key`] and friends).
+//! mid-challenge login state — is kept under the profile's *storage name*
+//! (see [`password_key`] and friends), which a rename does not change. A profile
+//! from before 0.7.0 is stored under its own name, in the OS keychain
+//! (`piekstra.rhd`); one added since under `<name>.<16 hex digits>`, in the
+//! vault ([`crate::creds`]).
 
-use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
+use pk_cli_config::profile::{ProfileName, Profiles, NEWER_KEY, STORAGE_KEY};
+use pk_cli_config::ConfigStore;
 use pk_cli_core::CliError;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// Binary name: keychain service (`piekstra.rhd`), config dir, env prefix.
 pub const BIN: &str = "rhd";
@@ -49,13 +57,24 @@ pub const API_BASE: &str = "https://api.robinhood.com";
 /// (docs/api.md §3.13). Same bearer token, its own origin.
 pub const BONFIRE_BASE: &str = "https://bonfire.robinhood.com";
 
-/// The profile name used when the user has never named one.
-pub const DEFAULT_PROFILE: &str = "default";
+/// The storage name of the profile this process runs for, by profile name: what its
+/// keychain items or vault entries are kept under. Set once, when the profile is
+/// resolved ([`set_storage`]); a name it does not know is its own storage name, as a
+/// profile from before storage names is.
+static STORAGE: OnceLock<(String, String)> = OnceLock::new();
 
-/// Env var naming the active login profile.
-pub const PROFILE_ENV: &str = "RHD_PROFILE";
-/// Env var naming the active brokerage account number.
-pub const ACCOUNT_ENV: &str = "RHD_ACCOUNT";
+/// Record that `profile` keeps what it stores under `storage`.
+pub fn set_storage(profile: &str, storage: &str) {
+    let _ = STORAGE.set((profile.to_string(), storage.to_string()));
+}
+
+/// The storage name `profile`'s items are kept under.
+pub fn storage(profile: &str) -> String {
+    match STORAGE.get() {
+        Some((name, storage)) if name == profile => storage.clone(),
+        _ => profile.to_string(),
+    }
+}
 
 /// Whether `name` can be a login profile: 1 to 64 ASCII letters, digits, `-` or
 /// `_`. It becomes part of a keychain entry name and names the Chrome profile
@@ -69,27 +88,27 @@ pub fn profile_name_ok(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// The name of the Chrome profile `rhd auth login --browser` keeps for `profile`: the
-/// profile's name, as before cli-common took a storage name for it.
-pub fn browser_name(profile: &str) -> Result<pk_cli_core::StorageName, pk_cli_core::CliError> {
-    pk_cli_core::StorageName::parse(profile)
+/// The name of the Chrome profile `rhd auth login --browser` keeps for `profile`: its
+/// storage name, so a rename moves nothing.
+pub fn browser_name(profile: &str) -> Result<pk_cli_core::StorageName, CliError> {
+    pk_cli_core::StorageName::parse(&storage(profile))
 }
 
-/// What came of the last try of `profile`'s password (`pk_cli_auth::password_guard`), as
+/// Item for what came of the last try of `profile`'s password (`pk_cli_auth::password_guard`), as
 /// JSON beside the password item.
 pub fn guard_key(profile: &str) -> String {
-    format!("{profile}/password-guard")
+    format!("{}/password-guard", storage(profile))
 }
 
-/// Keychain account for a profile's password.
+/// Item for a profile's password.
 pub fn password_key(profile: &str) -> String {
-    format!("{profile}/password")
+    format!("{}/password", storage(profile))
 }
 
 /// Keychain account for a profile's OAuth token bundle (JSON: access token,
 /// refresh token, expiry).
 pub fn token_key(profile: &str) -> String {
-    format!("{profile}/token")
+    format!("{}/token", storage(profile))
 }
 
 /// Keychain account for a profile's `device_token`.
@@ -100,7 +119,7 @@ pub fn token_key(profile: &str) -> String {
 /// (a v4 UUID) and then never rotated — regenerating it is indistinguishable,
 /// from the provider's side, from logging in on a brand-new device.
 pub fn device_key(profile: &str) -> String {
-    format!("{profile}/device")
+    format!("{}/device", storage(profile))
 }
 
 /// Keychain account for an in-flight login parked mid-challenge.
@@ -113,211 +132,210 @@ pub fn device_key(profile: &str) -> String {
 /// ever be replayed once and the provider's own rejection is the expiry
 /// signal.
 pub fn pending_key(profile: &str) -> String {
-    format!("{profile}/pending")
-}
-
-/// The login named by `--profile` or `$RHD_PROFILE`, if either does: what is known
-/// without the config.
-pub fn named_profile(flag: Option<&str>) -> Option<String> {
-    if let Some(p) = flag {
-        return Some(p.to_string());
-    }
-    std::env::var(PROFILE_ENV).ok().filter(|p| !p.is_empty())
+    format!("{}/pending", storage(profile))
 }
 
 /// On-disk, non-secret settings.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Config {
-    /// Profile used when neither `--profile` nor `$RHD_PROFILE` is given.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub default_profile: Option<String>,
-    /// Named login profiles. `BTreeMap` so `config show` is deterministic.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub profiles: BTreeMap<String, Profile>,
+    /// The login profiles, one per household Robinhood login; every account command
+    /// names one. A `default_profile` of 0.6 and earlier is not read, and goes at the
+    /// next write.
+    #[serde(default, skip_serializing_if = "Profiles::is_empty")]
+    pub profiles: Profiles,
 }
 
-/// One named login: whose it is, and which brokerage account to act on by
-/// default. No secrets — those are keychain-only.
+/// One login's settings: whose it is, and which brokerage account to act on when no
+/// `-a` names one. No secrets.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
     /// The Robinhood username (an email address). Stored so `auth status` can
     /// report who a profile is for without a network call.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
-    /// Default brokerage account number within this login, for `-a`.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Default brokerage account number within this login, which a person sets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
 }
 
 impl Config {
-    /// Resolve the active profile name: flag > env > `default_profile` > the
-    /// sole configured profile > [`DEFAULT_PROFILE`].
-    ///
-    /// The "sole configured profile" step is what keeps the single-account
-    /// case ergonomic: a household that has only added one login never has to
-    /// type `--profile`, but the moment a second is added the name becomes
-    /// load-bearing and [`Config::require_profile`] starts insisting on it.
-    pub fn resolve_profile(&self, flag: Option<&str>) -> String {
-        if let Some(p) = named_profile(flag) {
-            return p;
-        }
-        if let Some(p) = &self.default_profile {
-            return p.clone();
-        }
-        if self.profiles.len() == 1 {
-            return self.profiles.keys().next().cloned().unwrap();
-        }
-        DEFAULT_PROFILE.to_string()
-    }
-
-    /// Resolve the profile and refuse to guess when the choice is ambiguous.
-    ///
-    /// With two or more logins configured and no default set, silently picking
-    /// one would read the wrong household member's portfolio — so this is a
-    /// usage error naming the available profiles instead.
-    pub fn require_profile(&self, flag: Option<&str>) -> Result<String, CliError> {
-        let name = self.resolve_profile(flag);
-        if self.profiles.contains_key(&name) || self.profiles.is_empty() {
-            return Ok(name);
-        }
-        if flag.is_some() || std::env::var(PROFILE_ENV).is_ok() {
-            return Err(CliError::NotFound(format!(
-                "no login profile named `{name}` (known: {})",
-                self.profile_names()
-            )));
-        }
-        Err(CliError::Usage(format!(
-            "several login profiles are configured ({}) — choose one with \
-             `--profile <NAME>`, or set a default with `rhd profiles use <NAME>`",
-            self.profile_names()
-        )))
-    }
-
     /// Comma-separated profile names, for error messages.
     pub fn profile_names(&self) -> String {
         if self.profiles.is_empty() {
             return "none configured".into();
         }
-        self.profiles.keys().cloned().collect::<Vec<_>>().join(", ")
+        self.profiles
+            .names()
+            .map(|n| n.as_str().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
-    /// The stored settings for a profile, if it has been added.
-    pub fn profile(&self, name: &str) -> Option<&Profile> {
-        self.profiles.get(name)
+    /// The settings of `name`, when it is a profile; none otherwise.
+    pub fn profile(&self, name: &str) -> Option<Profile> {
+        let name = ProfileName::parse(name).ok()?;
+        if !self.profiles.contains(&name) {
+            return None;
+        }
+        self.profiles.settings(&name).ok()
     }
 
-    /// Resolve the brokerage account number: flag > env > the profile's
-    /// configured default > `None` (meaning "whatever the provider lists").
+    /// Change the settings of `name`, which must be a profile.
+    pub fn update_profile(
+        &mut self,
+        name: &str,
+        change: impl FnOnce(&mut Profile),
+    ) -> Result<(), CliError> {
+        let name = ProfileName::parse(name)?;
+        let mut settings: Profile = self.profiles.settings(&name)?;
+        change(&mut settings);
+        self.profiles.set_settings(&name, &settings)
+    }
+
+    /// Add `name` with no settings: a test's config.
+    #[cfg(test)]
+    pub fn add_profile(&mut self, name: &str) {
+        self.profiles.add(ProfileName::parse(name).unwrap());
+    }
+
+    /// Whether `name` is a configured profile.
+    #[cfg(test)]
+    pub fn has_profile(&self, name: &str) -> bool {
+        ProfileName::parse(name).is_ok_and(|n| self.profiles.contains(&n))
+    }
+
+    /// The brokerage account number: the flag, else the profile's `account` setting,
+    /// else `None` (whatever the provider lists).
     pub fn resolve_account(&self, profile: &str, flag: Option<&str>) -> Option<String> {
         if let Some(a) = flag {
             return Some(a.to_string());
         }
-        if let Ok(a) = std::env::var(ACCOUNT_ENV) {
-            if !a.is_empty() {
-                return Some(a);
-            }
-        }
-        self.profile(profile).and_then(|p| p.account.clone())
+        self.profile(profile).and_then(|p| p.account)
     }
+}
+
+/// rhd 0.6 took profile names cli-common does not (capitals). A config with one would
+/// not read at all, so each is renamed, in one locked write, to its name in lower case,
+/// keeping its storage name: its keychain items and browser profile stay where they
+/// are. Returns `(old, new)` for each. A name whose new form is taken is an error.
+pub fn rename_old_names(store: &ConfigStore) -> Result<Vec<(String, String)>, CliError> {
+    if old_names(store)?.is_empty() {
+        return Ok(Vec::new());
+    }
+    let path = store.path()?;
+    let mut renamed = Vec::new();
+    store.update(|v: &mut Value| {
+        renamed.clear();
+        let Some(map) = v.get_mut("profiles").and_then(Value::as_object_mut) else {
+            return Ok(());
+        };
+        let names: Vec<String> = map.keys().cloned().collect();
+        for old in names {
+            if old == NEWER_KEY || ProfileName::parse(&old).is_ok() {
+                continue;
+            }
+            let new = alias_of(&old);
+            if ProfileName::parse(&new).is_err() || map.contains_key(&new) {
+                return Err(CliError::Usage(format!(
+                    "login profile `{old}` of rhd 0.6 has a name rhd no longer takes, and `{new}` \
+                     is taken or no name either: rename it in {} to 1 to 32 lowercase letters, \
+                     digits, `-` or `_`, with `\"{STORAGE_KEY}\": \"{old}\"` to keep its sign-in",
+                    path.display()
+                )));
+            }
+            let mut entry = map.remove(&old).unwrap_or_default();
+            if !entry.is_object() {
+                entry = Value::Object(Default::default());
+            }
+            if entry.get(STORAGE_KEY).is_none() {
+                entry[STORAGE_KEY] = Value::String(old.clone());
+            }
+            map.insert(new.clone(), entry);
+            renamed.push((old, new));
+        }
+        Ok(())
+    })?;
+    Ok(renamed)
+}
+
+/// What [`rename_old_names`] would rename, without writing.
+pub fn old_names(store: &ConfigStore) -> Result<Vec<(String, String)>, CliError> {
+    // A file that does not read at all is the command's to report, which may go on
+    // without it (`auth logout`).
+    let Ok(raw) = store.load::<Value>() else {
+        return Ok(Vec::new());
+    };
+    Ok(raw
+        .get("profiles")
+        .and_then(Value::as_object)
+        .map(|m| {
+            m.keys()
+                .filter(|k| *k != NEWER_KEY && ProfileName::parse(k).is_err())
+                .map(|k| (k.clone(), alias_of(k)))
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+/// `name` in lower case, every character but a letter, digit, `-` or `_` a `-`.
+fn alias_of(name: &str) -> String {
+    name.chars()
+        .map(|c| match c.to_ascii_lowercase() {
+            c @ ('a'..='z' | '0'..='9' | '-' | '_') => c,
+            _ => '-',
+        })
+        .take(32)
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn cfg_with(names: &[&str]) -> Config {
-        let mut c = Config::default();
-        for n in names {
-            c.profiles.insert((*n).to_string(), Profile::default());
-        }
-        c
-    }
-
-    /// Keychain accounts are namespaced per profile, so two household logins
-    /// never share an entry.
+    /// Items are namespaced per profile, so two household logins never share one.
     #[test]
     fn keychain_keys_are_profile_scoped() {
         assert_eq!(password_key("spouse"), "spouse/password");
         assert_eq!(token_key("spouse"), "spouse/token");
         assert_eq!(device_key("spouse"), "spouse/device");
         assert_eq!(pending_key("spouse"), "spouse/pending");
-        // Different profiles cannot collide.
         assert_ne!(password_key("a"), password_key("b"));
     }
 
+    /// A `default_profile` of 0.6 is not read, and a write drops it.
     #[test]
-    fn flag_beats_default_beats_sole_profile() {
-        let mut c = cfg_with(&["alice"]);
-        // Sole configured profile is used when nothing else says otherwise.
-        assert_eq!(c.resolve_profile(None), "alice");
-        // An explicit default wins over the sole-profile shortcut.
-        c.profiles.insert("bob".into(), Profile::default());
-        c.default_profile = Some("bob".into());
-        assert_eq!(c.resolve_profile(None), "bob");
-        // The flag wins over everything.
-        assert_eq!(c.resolve_profile(Some("alice")), "alice");
-    }
-
-    #[test]
-    fn empty_config_falls_back_to_the_default_name() {
-        assert_eq!(Config::default().resolve_profile(None), DEFAULT_PROFILE);
-    }
-
-    /// The safety rail: never silently read the wrong person's portfolio.
-    #[test]
-    fn ambiguous_multi_profile_is_a_usage_error() {
-        let c = cfg_with(&["alice", "bob"]);
-        let err = c.require_profile(None).unwrap_err();
-        assert!(matches!(err, CliError::Usage(_)), "{err:?}");
-        assert_eq!(err.exit_code(), 2);
-        // The message has to name the choices, or it isn't actionable.
-        assert!(err.to_string().contains("alice"));
-        assert!(err.to_string().contains("bob"));
-    }
-
-    #[test]
-    fn a_named_but_unknown_profile_is_not_found() {
-        let c = cfg_with(&["alice", "bob"]);
-        let err = c.require_profile(Some("carol")).unwrap_err();
-        assert_eq!(err.exit_code(), 4);
-    }
-
-    #[test]
-    fn one_profile_needs_no_flag() {
-        let c = cfg_with(&["alice"]);
-        assert_eq!(c.require_profile(None).unwrap(), "alice");
-    }
-
-    /// A fresh install has nothing configured; `auth login` must still work
-    /// without making the user create a profile first.
-    #[test]
-    fn a_fresh_install_resolves_without_error() {
+    fn a_default_profile_of_0_6_changes_nothing_and_goes() {
+        let c: Config = serde_json::from_str(
+            r#"{"default_profile":"spouse","profiles":{"spouse":{"username":"owner@example.com"}}}"#,
+        )
+        .unwrap();
         assert_eq!(
-            Config::default().require_profile(None).unwrap(),
-            DEFAULT_PROFILE
+            c.profile("spouse").unwrap().username.as_deref(),
+            Some("owner@example.com")
         );
+        assert!(!serde_json::to_string(&c)
+            .unwrap()
+            .contains("default_profile"));
     }
 
     #[test]
-    fn account_falls_back_to_the_profiles_default() {
-        let mut c = cfg_with(&["alice"]);
-        c.profiles.get_mut("alice").unwrap().account = Some("1010101010".into());
+    fn the_account_is_the_flag_else_the_setting() {
+        let c: Config =
+            serde_json::from_str(r#"{"profiles":{"spouse":{"account":"5551234"}}}"#).unwrap();
         assert_eq!(
-            c.resolve_account("alice", None).as_deref(),
-            Some("1010101010")
+            c.resolve_account("spouse", None).as_deref(),
+            Some("5551234")
         );
-        // The flag wins.
         assert_eq!(
-            c.resolve_account("alice", Some("2020")).as_deref(),
-            Some("2020")
+            c.resolve_account("spouse", Some("777")).as_deref(),
+            Some("777")
         );
-        // An unknown profile simply has no default.
-        assert_eq!(c.resolve_account("nobody", None), None);
+        assert_eq!(c.resolve_account("other", None), None);
     }
 
     #[test]
-    fn profile_names_render_for_errors() {
-        assert_eq!(Config::default().profile_names(), "none configured");
-        assert_eq!(cfg_with(&["b", "a"]).profile_names(), "a, b");
+    fn an_old_name_becomes_lowercase() {
+        assert_eq!(alias_of("Household"), "household");
+        assert_eq!(alias_of("Mom_2"), "mom_2");
     }
 }

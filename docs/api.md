@@ -1184,9 +1184,11 @@ join these too), `rhs_account_number` (only when unmatched),
 
 ### 3.14 Every account — `--all-accounts` — **UNVERIFIED-LIVE as a whole**
 
-Live so far (2026-10-05): the full accounts query (§3.2) and
+Live so far: the full accounts query (§3.2) and
 `/orders/?account_numbers=<n>` scoping to an additional individual
-account (§3.4). **Not yet live**: the installed build's fan-out end to end,
+account (§3.4), both 2026-10-05, and
+`/corp_actions/v2/split_payments/?account_numbers=<n>` scoping (§3.15,
+2026-12-14). **Not yet live**: the installed build's fan-out end to end,
 and `account_numbers` on `/options/orders/`, `/options/events/` and
 `/options/positions/` — the parameter the provider's web app sends there,
 but unproven here. The per-row verification below is what keeps an ignored
@@ -1207,9 +1209,9 @@ options`, `transactions option-events` and `transactions splits` take
 2. issues one scoped read per account: `account_number=<n>` on
    `/positions/`; `account_numbers=<n>` on `/orders/`, `/options/orders/`,
    `/options/events/`, `/options/positions/` and
-   `/corp_actions/v2/split_payments/` (§3.15; `/options/events/` and
-   `/options/positions/` are the
-   parameter the provider's web app sends on those endpoints);
+   `/corp_actions/v2/split_payments/` (on `/options/events/` and
+   `/options/positions/` it is the parameter the provider's web app sends;
+   on the split payments it was seen scoping live, §3.15);
 3. **verifies every returned row names the account it was requested for** —
    its `account_number`, else the number in its `account` URL. A row for
    another account means the parameter was ignored; a row naming none
@@ -1258,13 +1260,13 @@ Live (2026-12-14):
   therefore fans out one scoped read per account (§3.14), with the same
   per-row verification.
 
-The DTO (`split-payment-list/v1`) carries `date` (the effective date),
-`direction`, `split_ratio` `{new, old}` (the family's corporate-action
+The DTO (`split-payment-list/v1`) carries `id` (the payment row's id),
+`date` (the effective date), `state`, `direction`, `split_ratio` `{new, old}` (the family's corporate-action
 shape: `multiplier` is `new`, `divisor` is `old`), `corporate_action_id`
 (the split's id), `symbol` and `instrument_id` (after the split),
 `old_symbol` and `old_instrument_id` (only when the split changed the
-instrument), `old_shares`, `new_shares`, `fractional_remainder`, `paid`
-and the account tags.
+instrument), `old_shares`, `new_shares`, `fractional_remainder`, `paid_at`
+(the payment's date) and the account tags.
 
 **UNVERIFIED-LIVE:** a reverse split (`direction: reverse`, which the
 DTO passes through), a split onto a new instrument, a non-zero

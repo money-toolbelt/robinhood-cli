@@ -435,12 +435,14 @@ enum TransactionsCmd {
         #[command(flatten)]
         accounts: AllAccounts,
     },
-    /// List stock splits paid into the account (split-payment-list/v1).
+    /// List stock splits paid into an account (split-payment-list/v1).
     ///
     /// What each split did to the account: its date, ratio (new shares for
     /// old), direction, and the shares held before and after. Neither order
-    /// feed records a split. The date filter applies to the split's
-    /// effective date (docs/api.md §3.15).
+    /// feed records a split. Reads one account: the default unless `-a`
+    /// names another; `--all-accounts` reads every account. The date filter
+    /// applies to the split's effective date, and a row with none is kept
+    /// whatever the range (docs/api.md §3.15).
     Splits {
         #[command(flatten)]
         range: RangeArgs,

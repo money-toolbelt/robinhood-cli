@@ -76,8 +76,9 @@ pub struct SplitPayment {
     /// UNVERIFIED-LIVE (docs/api.md §3.15).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fractional_remainder: Option<String>,
+    /// The day the payment was made (the date of the wire's `paid_at`).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub paid: Option<String>,
+    pub paid_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_number: Option<String>,
     /// Tagged by `--all-accounts` (docs/api.md §3.14).
@@ -146,7 +147,7 @@ impl SplitPayment {
             old_shares: qty("old_shares"),
             new_shares: qty("new_shares"),
             fractional_remainder: qty("fractional_remainder"),
-            paid: date_of(v, "paid_at"),
+            paid_at: date_of(v, "paid_at"),
             account_number: fanout::row_account(v),
             account_kind: fanout::kind_of(v),
             account_default: fanout::default_of(v),
@@ -204,7 +205,14 @@ pub fn list(ctx: &Ctx, range: &RangeArgs, all_accounts: bool) -> Result<(), CliE
     let rows = if all_accounts {
         fanout::read_all(ctx, &token, false, "split payment", |s| scoped(&s.number))?
     } else if let Some(a) = ctx.account.as_deref() {
-        scoped(a)?
+        // The same per-row check as the fan-out: an ignored filter would
+        // otherwise hand back another account's splits as this one's.
+        let scope = fanout::Scope {
+            number: a.to_string(),
+            kind: None,
+            default: false,
+        };
+        fanout::verify_and_tag(scoped(a)?, &scope, "split payment")?
     } else {
         ctx.rh.paginate(&token, PATH, &[], None)?
     };
@@ -305,7 +313,7 @@ mod tests {
             p.corporate_action_id.as_deref(),
             Some("00000000-0000-4000-8000-0000000000f5")
         );
-        assert_eq!(p.paid.as_deref(), Some("2026-05-14"));
+        assert_eq!(p.paid_at.as_deref(), Some("2026-05-14"));
         assert_eq!(p.account_number.as_deref(), Some("SAMPLE01"));
     }
 
@@ -340,6 +348,23 @@ mod tests {
         let kept = keep(&rows, &range(None, None, Some(1)));
         assert_eq!(kept.len(), 1);
         assert_eq!(effective_date(kept[0]).as_deref(), Some("2026-05-14"));
+    }
+
+    /// `--until` bounds the range, and a row with no effective date is
+    /// kept whatever the range: a split is never lost silently.
+    #[test]
+    fn the_range_bounds_until_and_keeps_an_undated_row() {
+        let mut rows = rows();
+        let kept = keep(&rows, &range(None, Some("2026-03-10"), None));
+        let dates: Vec<_> = kept.iter().filter_map(|r| effective_date(r)).collect();
+        assert_eq!(dates, ["2026-03-10", "2021-04-15"]);
+        rows[0]["split"]
+            .as_object_mut()
+            .unwrap()
+            .remove("effective_date");
+        let kept = keep(&rows, &range(Some("2026-01-01"), Some("2026-03-01"), None));
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0]["id"], "00000000-0000-4000-8000-0000000000f1");
     }
 
     /// Both instruments of each row are resolved, and an id that is not a

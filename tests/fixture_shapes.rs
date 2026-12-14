@@ -704,7 +704,29 @@ fn option_events_model_exercise_assignment_and_expiration() {
 /// `multiplier` / `divisor` pair of 14-decimal strings.
 #[test]
 fn split_payments_carry_their_split_and_the_shares_before_and_after() {
+    let keys = |v: &Value| {
+        let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+        k.sort();
+        k
+    };
     for r in results("split_payments.json") {
+        assert_eq!(
+            keys(&r),
+            [
+                "account_number",
+                "account_number_rhs",
+                "fractional_remainder",
+                "id",
+                "is_primary_account",
+                "new_shares",
+                "old_shares",
+                "paid_at",
+                "split",
+                "state",
+                "updated_at",
+            ],
+            "the live row key set"
+        );
         for key in [
             "id",
             "account_number",
@@ -720,29 +742,30 @@ fn split_payments_carry_their_split_and_the_shares_before_and_after() {
         }
         assert!(r["is_primary_account"].is_boolean());
         let s = &r["split"];
-        for key in [
-            "id",
-            "old_instrument_id",
-            "new_instrument_id",
-            "effective_date",
-            "multiplier",
-            "divisor",
-            "direction",
-            "updated_at",
-        ] {
-            assert!(s[key].is_string(), "split.{key} on {}", r["id"]);
-        }
-        assert!(s.get("symbol").is_none(), "no ticker on the wire");
         assert_eq!(
-            s["multiplier"]
-                .as_str()
-                .unwrap()
-                .split('.')
-                .nth(1)
-                .map(str::len),
-            Some(14),
-            "14-decimal ratio"
+            keys(s),
+            [
+                "direction",
+                "divisor",
+                "effective_date",
+                "id",
+                "multiplier",
+                "new_instrument_id",
+                "old_instrument_id",
+                "updated_at",
+            ],
+            "the live split key set: no ticker"
         );
+        for key in keys(s) {
+            assert!(s[&key].is_string(), "split.{key} on {}", r["id"]);
+        }
+        for key in ["multiplier", "divisor"] {
+            assert_eq!(
+                s[key].as_str().unwrap().split('.').nth(1).map(str::len),
+                Some(14),
+                "14-decimal {key}"
+            );
+        }
     }
 }
 

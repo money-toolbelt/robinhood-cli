@@ -430,26 +430,7 @@ impl Rh {
             )))
         })?;
         let v = judge_login(status, retry_after.as_deref(), &text)?;
-        let needs_person = |what: &str| {
-            let why = Why::NeedsPerson;
-            Unsigned::because(
-                why,
-                CliError::Auth(format!(
-                    "Robinhood took the password and wants {what}, and nobody is here for it"
-                ))
-                .because(why.reason()),
-            )
-        };
-        if !person && v.get("access_token").is_none() {
-            if v.get("verification_workflow").is_some() {
-                return Err(needs_person(
-                    "this device approved: the approval was not started, so no push or code went out",
-                ));
-            }
-            return Err(needs_person(
-                "a verification code, which it may have sent already",
-            ));
-        }
+        person_gate(person, &v)?;
         // Robinhood took the password: what fails from here on says nothing against it.
         self.interpret_login(&v, device_token)
             .map_err(Unsigned::untried)
@@ -587,11 +568,48 @@ impl Rh {
         })
     }
 
-    /// Resume a parked attempt. `code` is `None` for the phone-approval kind.
-    ///
-    /// Exactly one pass; if it fails, it fails. The caller discards the parked
-    /// attempt either way rather than retrying.
-    pub fn resume(
+    /// The part of resuming a parked attempt that sends no password: the code's
+    /// answer, or the wait for the approval on the phone (about two minutes), and the
+    /// workflow's end. It runs before [`resume_post`](Self::resume_post) and outside
+    /// the refresh lock, which a renewal must not wait that long for.
+    pub fn resume_prepare(&self, parked: &Parked, code: Option<&str>) -> Result<(), CliError> {
+        let needs_code =
+            || CliError::Usage("this login needs a code — pass `--code <CODE>`".into());
+        match parked.flow {
+            Flow::Mfa => code.map(drop).ok_or_else(needs_code),
+            Flow::Challenge => {
+                let id = parked
+                    .challenge_id
+                    .as_deref()
+                    .ok_or_else(|| CliError::Other("parked challenge is missing its id".into()))?;
+                match (parked.kind, code) {
+                    (ChallengeKind::Code, Some(c)) => self.respond_challenge(id, c),
+                    (ChallengeKind::Code, None) => Err(needs_code()),
+                    (ChallengeKind::Prompt, _) => self.await_prompt(id),
+                }
+            }
+            Flow::Workflow => {
+                let machine_id = parked.machine_id.as_deref().ok_or_else(|| {
+                    CliError::Other("parked workflow is missing its inquiry id".into())
+                })?;
+                let id = || {
+                    parked.challenge_id.as_deref().ok_or_else(|| {
+                        CliError::Other("parked workflow is missing its challenge id".into())
+                    })
+                };
+                match (parked.kind, code) {
+                    (ChallengeKind::Code, Some(c)) => self.respond_challenge(id()?, c)?,
+                    (ChallengeKind::Code, None) => return Err(needs_code()),
+                    (ChallengeKind::Prompt, _) => self.await_prompt(id()?)?,
+                }
+                self.finish_workflow(machine_id)
+            }
+        }
+    }
+
+    /// The password post that ends a parked attempt, once
+    /// [`resume_prepare`](Self::resume_prepare) is done. Exactly one request.
+    pub fn resume_post(
         &self,
         parked: &Parked,
         code: Option<&str>,
@@ -599,63 +617,17 @@ impl Rh {
         password: &str,
         channel: Channel,
     ) -> Result<Tokens, CliError> {
-        match parked.flow {
+        let mut form = self.token_form(username, password, &parked.device_token, channel);
+        let challenge = match parked.flow {
             Flow::Mfa => {
-                let code = code.ok_or_else(|| {
-                    CliError::Usage("this login needs a code — pass `--code <CODE>`".into())
-                })?;
-                let mut form = self.token_form(username, password, &parked.device_token, channel);
-                form.push(("mfa_code", code.to_string()));
-                let v = self.post_token(&form, None)?;
-                Tokens::from_response(&v)
+                form.push(("mfa_code", code.unwrap_or_default().to_string()));
+                None
             }
-            Flow::Challenge => {
-                let id = parked
-                    .challenge_id
-                    .as_deref()
-                    .ok_or_else(|| CliError::Other("parked challenge is missing its id".into()))?;
-                match (parked.kind, code) {
-                    (ChallengeKind::Code, Some(c)) => self.respond_challenge(id, c)?,
-                    (ChallengeKind::Code, None) => {
-                        return Err(CliError::Usage(
-                            "this login needs a code — pass `--code <CODE>`".into(),
-                        ))
-                    }
-                    (ChallengeKind::Prompt, _) => self.await_prompt(id)?,
-                }
-                let form = self.token_form(username, password, &parked.device_token, channel);
-                let v = self.post_token(&form, Some(id))?;
-                Tokens::from_response(&v)
-            }
-            Flow::Workflow => {
-                let machine_id = parked.machine_id.as_deref().ok_or_else(|| {
-                    CliError::Other("parked workflow is missing its inquiry id".into())
-                })?;
-                match (parked.kind, code) {
-                    (ChallengeKind::Code, Some(c)) => {
-                        let id = parked.challenge_id.as_deref().ok_or_else(|| {
-                            CliError::Other("parked workflow is missing its challenge id".into())
-                        })?;
-                        self.respond_challenge(id, c)?;
-                    }
-                    (ChallengeKind::Code, None) => {
-                        return Err(CliError::Usage(
-                            "this login needs a code — pass `--code <CODE>`".into(),
-                        ))
-                    }
-                    (ChallengeKind::Prompt, _) => {
-                        let id = parked.challenge_id.as_deref().ok_or_else(|| {
-                            CliError::Other("parked workflow is missing its challenge id".into())
-                        })?;
-                        self.await_prompt(id)?;
-                    }
-                }
-                self.finish_workflow(machine_id)?;
-                let form = self.token_form(username, password, &parked.device_token, channel);
-                let v = self.post_token(&form, None)?;
-                Tokens::from_response(&v)
-            }
-        }
+            Flow::Challenge => parked.challenge_id.as_deref(),
+            Flow::Workflow => None,
+        };
+        let v = self.post_token(&form, challenge)?;
+        Tokens::from_response(&v)
     }
 
     /// Exchange a refresh token for a fresh access token.
@@ -1383,6 +1355,28 @@ fn token_answer(
     Err(login_error(&v, status))
 }
 
+/// A taken answer that is no session, with nobody there for it: `needs_person`, and
+/// the approval is not started ([`Rh::interpret_login`] opens it), so no push or code
+/// goes out for a workflow. A legacy challenge or `mfa_required` was raised by the post
+/// already. With a person, or a session, the login goes on.
+fn person_gate(person: bool, v: &Value) -> Result<(), Unsigned> {
+    if person || v.get("access_token").is_some() {
+        return Ok(());
+    }
+    let what = match v.get("verification_workflow").is_some() {
+        true => "this device approved: the approval was not started, so no push or code went out",
+        false => "a verification code, which it may have sent already",
+    };
+    let why = Why::NeedsPerson;
+    Err(Unsigned::because(
+        why,
+        CliError::Auth(format!(
+            "Robinhood took the password and wants {what}, and nobody is here for it"
+        ))
+        .because(why.reason()),
+    ))
+}
+
 /// What the token endpoint's answer to a password says of it: the answer to go on with
 /// when Robinhood took it, else [`Unsigned`] (see [`Rh::login_judged`]).
 fn judge_login(status: u16, retry_after: Option<&str>, text: &str) -> Result<Value, Unsigned> {
@@ -1510,6 +1504,30 @@ pub(crate) fn now_unix() -> u64 {
 
 #[cfg(test)]
 mod tests {
+
+    /// Nobody there: a session goes on, and a device approval, a legacy challenge or a
+    /// code on the token answer is `needs_person`, the approval not started. With a
+    /// person each goes on to `interpret_login`.
+    #[test]
+    fn without_a_person_only_a_session_goes_on() {
+        use pk_cli_auth::password_guard::Why;
+        for (body, session) in [
+            (json!({"access_token": "dummy"}), true),
+            (json!({"verification_workflow": {"id": "dummy"}}), false),
+            (json!({"mfa_required": true}), false),
+            (json!({"challenge": {"id": "dummy", "type": "sms"}}), false),
+        ] {
+            assert!(person_gate(true, &body).is_ok(), "{body}");
+            match person_gate(false, &body) {
+                Ok(()) => assert!(session, "{body}"),
+                Err(u) => {
+                    assert!(!session, "{body}");
+                    assert_eq!(u.why, Some(Why::NeedsPerson), "{body}");
+                    assert!(u.error.to_string().contains("nobody is here"), "{body}");
+                }
+            }
+        }
+    }
 
     /// What each answer to the password says of it.
     #[test]

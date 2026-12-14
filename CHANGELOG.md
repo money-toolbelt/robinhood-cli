@@ -20,8 +20,12 @@ refused it, and a login without a person starts no device approval and asks for 
   record. When Robinhood wants a device approval it does not start one, so no push or code goes
   out, and the try is on record as needing a person (`password_needs_person`).
 - New: `auth retry` (`auth-retry/v1`) sends the stored password once more after asking; with
-  nothing on record it says so and asks nothing.
-- `auth status` shows `password_block`. `auth logout --forget` and `profiles remove` delete the
+  nothing on record it says so and asks nothing. `--channel sms|email` as for `auth login`.
+- A parked approval or code is resumed with the wait for the phone outside the refresh lock;
+  only the password post is under it, so a renewal in another process is not kept waiting. A
+  resume the guard stops before anything is sent leaves the attempt parked.
+- `auth status` shows `password_block`, and a record that does not read as `problem`, without
+  failing. `auth logout --forget` and `profiles remove` delete the
   record with the password. Storing a password (`--stdin`, `--from-env`, the prompt,
   `auth set-credential`) writes it first and a cleared record after it.
 - Profiles, `--profile`, `default_profile` and `$RHD_PROFILE` are unchanged in this release.

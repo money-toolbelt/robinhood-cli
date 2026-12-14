@@ -39,6 +39,7 @@ use pk_cli_auth::password_guard::{
     send_password, PasswordBlock, PasswordGuard, RetryArgs, RetryDone, Sender, Unsigned, Why,
 };
 use pk_cli_auth::refresh_lock::RefreshLock;
+use pk_cli_auth::vault::KeyStore;
 use pk_cli_auth::{AuthMethod, AuthStatus, LoginArgs, SetCredentialArgs};
 use pk_cli_browser::{BrowserError, Confirm, Launch};
 use pk_cli_config::ConfigStore;
@@ -74,6 +75,9 @@ pub fn login(
     let rh = Rh::new()?;
 
     let username = resolve_username(&cfg, profile, input, common)?;
+    // Nobody to approve the device or type a code: no approval is started and no code is
+    // asked for, and a password with a record is not sent at all, a resume's included.
+    let person = !input.base.non_interactive && common.interactive();
     // Before anything is spent: an approval or a code cannot be had twice.
     RefreshLock::for_binary(config::BIN)?.before_signin()?;
     let password = resolve_password(&creds, profile, input, common)?;
@@ -94,30 +98,17 @@ pub fn login(
             eprintln!("waiting for the approval in your Robinhood app...");
         }
 
-        // The code or approval finishes a login whose password Robinhood took, so a
-        // failure here records nothing; a record there is from before, and stops it.
-        let result = guarded(
-            &|| load_guard(&creds, profile),
-            &|g| save_guard(&creds, profile, g),
-            &RefreshLock::for_binary(config::BIN)?,
-            crate::client::now_unix(),
-            true,
-            None,
+        let tokens = resume_parked(
+            &creds,
+            &rh,
             profile,
-            &|| {
-                rh.resume(
-                    &parked,
-                    input.code.map(str::trim),
-                    &username,
-                    password.expose(),
-                    input.channel,
-                )
-                .map_err(Unsigned::untried)
-            },
-        );
-        // Spent either way: a stale attempt must never be replayed twice.
-        creds.delete(&config::pending_key(profile))?;
-        let tokens = result?;
+            &parked,
+            input.code.map(str::trim),
+            &username,
+            password.expose(),
+            input.channel,
+            person,
+        )?;
         return finish(
             common,
             store,
@@ -139,9 +130,6 @@ pub fn login(
         None => Rh::new_device_token(),
     };
 
-    // Nobody to approve the device or type a code: no approval is started and no code is
-    // asked for, and a password with a record is not sent at all.
-    let person = !input.base.non_interactive && common.interactive();
     let outcome = guarded(
         &|| load_guard(&creds, profile),
         &|g| save_guard(&creds, profile, g),
@@ -201,27 +189,17 @@ pub fn login(
                 ChallengeKind::Prompt => None,
                 ChallengeKind::Code => Some(prompt_line("Verification code: ")?),
             };
-            let result = guarded(
-                &|| load_guard(&creds, profile),
-                &|g| save_guard(&creds, profile, g),
-                &RefreshLock::for_binary(config::BIN)?,
-                crate::client::now_unix(),
-                true,
-                None,
+            let tokens = resume_parked(
+                &creds,
+                &rh,
                 profile,
-                &|| {
-                    rh.resume(
-                        &parked,
-                        code.as_deref().map(str::trim),
-                        &username,
-                        password.expose(),
-                        input.channel,
-                    )
-                    .map_err(Unsigned::untried)
-                },
-            );
-            creds.delete(&config::pending_key(profile))?;
-            let tokens = result?;
+                &parked,
+                code.as_deref().map(str::trim),
+                &username,
+                password.expose(),
+                input.channel,
+                person,
+            )?;
             finish(
                 common,
                 store,
@@ -237,25 +215,67 @@ pub fn login(
     }
 }
 
-/// The record beside `profile`'s password; none for a password stored before 0.3.0.
-pub fn load_guard(creds: &CredentialStore, profile: &str) -> Result<PasswordGuard, CliError> {
+/// Finish a parked attempt: the code's answer or the approval's wait, which send no
+/// password and can take minutes, outside the refresh lock; then the password post,
+/// through the guard. The code or approval finishes a login whose password Robinhood
+/// took, so a failure of the post records nothing; a record from before stops it.
+///
+/// The parked attempt is spent once it was tried: a stale one must never be replayed
+/// twice. A guard stop sends nothing, so it leaves the attempt parked for after.
+#[allow(clippy::too_many_arguments)]
+fn resume_parked(
+    creds: &CredentialStore,
+    rh: &Rh,
+    profile: &str,
+    parked: &Parked,
+    code: Option<&str>,
+    username: &str,
+    password: &str,
+    channel: Channel,
+    person: bool,
+) -> Result<Tokens, CliError> {
+    if let Err(e) = rh.resume_prepare(parked, code) {
+        creds.delete(&config::pending_key(profile))?;
+        return Err(e);
+    }
+    let posted = std::cell::Cell::new(false);
+    let result = guarded(
+        &|| load_guard(creds, profile),
+        &|g| save_guard(creds, profile, g),
+        &RefreshLock::for_binary(config::BIN)?,
+        crate::client::now_unix(),
+        person,
+        None,
+        profile,
+        &|| {
+            posted.set(true);
+            rh.resume_post(parked, code, username, password, channel)
+                .map_err(Unsigned::untried)
+        },
+    );
+    if posted.get() {
+        creds.delete(&config::pending_key(profile))?;
+    }
+    result
+}
+
+/// The record beside `profile`'s password; none for a password stored before 0.6.0.
+pub fn load_guard(creds: &dyn KeyStore, profile: &str) -> Result<PasswordGuard, CliError> {
     match creds.get(&config::guard_key(profile))? {
         None => Ok(PasswordGuard::default()),
         Some(raw) => serde_json::from_str(raw.expose()).map_err(|e| {
             CliError::Other(format!(
-                "the record of profile `{profile}`'s last sign-in does not read ({e}); run \
-                 `rhd auth set-credential --profile {profile} --stdin --overwrite` to store the \
-                 password again"
+                "the record of profile `{profile}`'s last sign-in does not read ({e})"
+            ))
+            .with_remedy(format!(
+                "store the password again with `rhd auth set-credential --profile {profile} \
+                 --stdin --overwrite`, which writes a new record"
             ))
         }),
     }
 }
 
-fn save_guard(
-    creds: &CredentialStore,
-    profile: &str,
-    guard: &PasswordGuard,
-) -> Result<(), CliError> {
+fn save_guard(creds: &dyn KeyStore, profile: &str, guard: &PasswordGuard) -> Result<(), CliError> {
     let json = serde_json::to_string(guard)
         .map_err(|e| CliError::Other(format!("encoding the sign-in record: {e}")))?;
     creds.set(&config::guard_key(profile), &Secret::new(json))
@@ -265,7 +285,7 @@ fn save_guard(
 /// second write fails, the record of the old password still holds it back, since its
 /// id is still the one beside it.
 fn store_new_password(
-    creds: &CredentialStore,
+    creds: &dyn KeyStore,
     profile: &str,
     secret: &Secret,
 ) -> Result<(), CliError> {
@@ -357,6 +377,7 @@ pub fn retry(
     cfg: Config,
     profile: &str,
     args: &RetryArgs,
+    channel: Channel,
 ) -> Result<(), CliError> {
     let creds = CredentialStore::for_binary(config::BIN);
     let Some(block) = load_guard(&creds, profile)?.record().cloned() else {
@@ -397,7 +418,7 @@ pub fn retry(
             username: None,
             code: None,
             resume: false,
-            channel: Channel::Sms,
+            channel,
             retry: Some(&block),
         },
     )
@@ -1215,21 +1236,33 @@ pub fn status(
             Err(_) => Ok(false),
         }
     });
-    let record = load_guard(&creds, profile)?.record().cloned();
-    match (&record, common.json) {
-        (Some(block), true) => {
-            let mut v = s.to_json();
-            v["password_block"] = serde_json::to_value(block.status())
-                .map_err(|e| CliError::Other(format!("encoding the status: {e}")))?;
-            pk_cli_core::output::json(&v);
-        }
-        (Some(block), false) => {
+    // A record that does not read stops every login; here it is a problem the status
+    // says, never a failure of the status.
+    let (record, problem) = match load_guard(&creds, profile) {
+        Ok(guard) => (guard.record().cloned(), None),
+        Err(e) => (None, Some(e)),
+    };
+    let mut v = s.to_json();
+    if let Some(block) = &record {
+        v["password_block"] = serde_json::to_value(block.status())
+            .map_err(|e| CliError::Other(format!("encoding the status: {e}")))?;
+    }
+    if let Some(e) = &problem {
+        v["problem"] = serde_json::json!(e.to_string());
+    }
+    match common.json {
+        true => pk_cli_core::output::json(&v),
+        false => {
             s.emit(false);
             if !common.quiet {
-                eprintln!("{}", blocked(profile, block));
+                if let Some(block) = &record {
+                    eprintln!("{}", blocked(profile, block));
+                }
+                if let Some(e) = &problem {
+                    eprintln!("warning: {e}");
+                }
             }
         }
-        (None, _) => s.emit(common.json),
     }
     Ok(())
 }
@@ -1707,6 +1740,68 @@ fn prompt_line(label: &str) -> Result<String, CliError> {
         .read_line(&mut line)
         .map_err(|e| CliError::Other(format!("reading input: {e}")))?;
     Ok(line.trim().to_string())
+}
+
+#[cfg(test)]
+mod record_tests {
+    use pk_cli_auth::vault::{KeyStore, MemoryKeys};
+    use pk_cli_core::CliError;
+    use pk_cli_secrets::Secret;
+
+    use super::{load_guard, store_new_password};
+    use crate::config;
+
+    /// A record that does not read is an error naming the way out, never "no record".
+    #[test]
+    fn a_record_that_does_not_read_is_an_error() {
+        let keys = MemoryKeys::new();
+        assert!(load_guard(&keys, "dummy").unwrap().record().is_none());
+        for raw in ["not json", "[1, 2]", "{\"password_block\": 7}"] {
+            keys.set(&config::guard_key("dummy"), &Secret::new(raw))
+                .unwrap();
+            let e = load_guard(&keys, "dummy").unwrap_err();
+            assert!(e.to_string().contains("does not read"), "{raw}: {e}");
+            assert!(
+                e.remedy().is_some_and(|r| r.contains("set-credential")),
+                "{raw}"
+            );
+        }
+    }
+
+    /// A keychain that takes a password and refuses the record.
+    struct NoRecord(MemoryKeys);
+
+    impl KeyStore for NoRecord {
+        fn get(&self, account: &str) -> Result<Option<Secret>, CliError> {
+            self.0.get(account)
+        }
+        fn set(&self, account: &str, value: &Secret) -> Result<(), CliError> {
+            match account.ends_with("/password-guard") {
+                true => Err(CliError::Keychain("dummy: denied".into())),
+                false => self.0.set(account, value),
+            }
+        }
+        fn delete(&self, account: &str) -> Result<bool, CliError> {
+            self.0.delete(account)
+        }
+    }
+
+    /// The new password is written first and the cleared record after it: when the
+    /// second write fails, the old record still holds the new password back.
+    #[test]
+    fn a_new_password_is_written_before_its_cleared_record() {
+        let keys = NoRecord(MemoryKeys::new());
+        let e = store_new_password(&keys, "dummy", &Secret::new("dummy-new")).unwrap_err();
+        assert_eq!(e.exit_code(), 1, "{e}");
+        assert_eq!(
+            keys.get(&config::password_key("dummy"))
+                .unwrap()
+                .unwrap()
+                .expose(),
+            "dummy-new"
+        );
+        assert!(keys.get(&config::guard_key("dummy")).unwrap().is_none());
+    }
 }
 
 #[cfg(test)]

@@ -196,7 +196,8 @@ $ rhd auth login --profile primary --code 123456
 
 The resume matters: a code is bound to the login attempt that requested it, so
 starting a fresh login and presenting the code against *that* would fail. The
-parked attempt is single-use and is discarded either way.
+parked attempt is single-use and is discarded once its resume was tried; one the
+password guard stopped before anything was sent stays parked.
 
 Without a terminal (a script, CI, an agent, or `--non-interactive`), nobody can
 approve a device or type a code, so `rhd` starts no approval and asks for no code:
@@ -223,7 +224,10 @@ $ rhd auth retry --profile primary        # send the stored password once more; 
 $ rhd auth set-credential --profile primary --stdin --overwrite   # or store another
 ```
 
-`auth retry` with nothing on record says so and sends nothing.
+`auth retry` with nothing on record says so and sends nothing. Without a terminal it
+asks for `--force`, which is a person's word that they checked: an agent does not
+pass it (cli-mcp refuses `auth retry`). `--channel sms|email` picks where a code goes,
+as for `auth login`.
 
 After a successful login the profile's `device_token` is kept, which is meant
 to stop later logins re-challenging. Live, it has not (docs/api.md §2.2): a

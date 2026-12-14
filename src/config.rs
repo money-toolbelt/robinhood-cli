@@ -69,7 +69,6 @@ pub fn profile_name_ok(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// Keychain account for a profile's password.
 /// The name of the Chrome profile `rhd auth login --browser` keeps for `profile`: the
 /// profile's name, as before cli-common took a storage name for it.
 pub fn browser_name(profile: &str) -> Result<pk_cli_core::StorageName, pk_cli_core::CliError> {
@@ -82,6 +81,7 @@ pub fn guard_key(profile: &str) -> String {
     format!("{profile}/password-guard")
 }
 
+/// Keychain account for a profile's password.
 pub fn password_key(profile: &str) -> String {
     format!("{profile}/password")
 }

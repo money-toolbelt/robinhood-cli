@@ -91,6 +91,7 @@ for Chrome under a temp root (`Launch::profile_root`).
 1. **Profile** = a *login*. Household members have separate Robinhood
    accounts. Selected with `-p/--profile` (env `RHD_PROFILE`). Each profile
    has its own keychain entries, namespaced `<profile>/password`,
+   `<profile>/password-guard` (what came of the last try of the stored password),
    `<profile>/token`, `<profile>/device`, `<profile>/pending`.
 2. **Account** = a *brokerage account inside one login* (individual, joint,
    IRA…). Selected with the family-standard `-a/--account` (env
@@ -197,11 +198,17 @@ and a rate-limited one.
   re-challenged anyway, with a prompt that never surfaced in the phone app.
   Treat `auth login` as owner-present-only; unattended re-auth is *token
   refresh*, which raises no challenge.
-- Non-TTY logins **park** the in-flight challenge in the keychain and tell the
-  user to re-run with `--code <CODE>`; that resumes *that* attempt, because a
-  code is bound to the workflow that issued it.
-- The parked entry is single-use: deleted on the next attempt whether it
-  succeeds or fails.
+- Without a terminal (script, agent, `--non-interactive`) `auth login` starts no
+  approval and asks for no code: it stops with exit 3 (`password_needs_person`) and
+  records the try in `<profile>/password-guard`, and no later run without a person
+  sends the password. Every password post goes through `commands::auth::guarded`
+  (`pk_cli_auth::password_guard`), under the refresh lock; never add another path.
+- The in-flight challenge is parked only when a person at a terminal leaves it
+  unfinished, and is then resumed with `--code <CODE>` (or `--resume`): that resumes
+  *that* attempt, because a code is bound to the workflow that issued it. The wait
+  for the approval runs outside the refresh lock; only the password post is under it.
+- The parked entry is single-use: deleted once its resume was tried, whether it
+  succeeded or failed. A guard stop that sent nothing leaves it parked.
 - **Sign in through the browser** (`auth login --browser`, docs/api.md §2.8)
   rather than retrying the password login. Live on 2026-10-27 the password
   login re-challenged on every attempt and no prompt reached the phone.

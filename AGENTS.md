@@ -12,8 +12,9 @@ documented** API (`api.robinhood.com`). It exists to feed tax work:
   `transactions options` (options orders with legs and signed premium —
   docs/api.md §3.4.1), plus `transactions option-events` (exercises,
   assignments and expirations with their share deliveries — §3.10, the
-  activity neither order feed records), so an estimate can be trued up
-  before year end.
+  activity neither order feed records), and `transactions splits` (each
+  split paid into an account: ratio, shares before and after — §3.15), so
+  an estimate can be trued up before year end.
   Executed figures live on `filled` rows **and** on rows that stopped after
   a partial fill (a `cancelled` row with an executed quantity) —
   downstream consumers gate on the executed quantity, not the state alone
@@ -75,7 +76,7 @@ for Chrome under a temp root (`Launch::profile_root`).
 | `src/config.rs` | non-secret settings + the multi-login **profile** model |
 | `src/client.rs` | HTTP, the OAuth/challenge dance, pagination, downloads |
 | `src/capture.rs` | the one parser for a session from a signed-in browser — the `web:auth_state` JSON or a bearer token — behind both `auth login --browser` and `--session-stdin`, plus the `--browser` capture itself: host, launch URL, expression and `device_id` cookie (docs/api.md §2.8); pure, no network or keychain |
-| `src/commands/*.rs` | one module per command group; a group's subcommand may take its own module once the group's file grows large (`option_events.rs` serves `transactions option-events`), and readers several groups share sit in their own module (`instruments.rs`, `option_instruments.rs`) rather than inside one group |
+| `src/commands/*.rs` | one module per command group; a group's subcommand may take its own module once the group's file grows large (`option_events.rs` serves `transactions option-events`, `splits.rs` `transactions splits`), and readers several groups share sit in their own module (`instruments.rs`, `option_instruments.rs`) rather than inside one group |
 | `src/commands/fanout.rs` | the `--all-accounts` per-account read shared by positions, options and transactions: one scoped read per account, every row verified against it (exit 5 on a misattributed or unattributable row), and the account tagging (docs/api.md §3.14) |
 | `src/commands/transfers.rs` | `rhd transfers acats` — the bonfire ACATS listing, joined to accounts through `rhs_account_number` (docs/api.md §3.13) |
 | `src/mcp.rs` | `rhd mcp`: the MCP tools, over the commands' own mappers (see "MCP tools") |

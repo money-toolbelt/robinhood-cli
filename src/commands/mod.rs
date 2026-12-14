@@ -15,6 +15,7 @@ pub mod option_instruments;
 pub mod options;
 pub mod positions;
 pub mod profiles;
+pub mod splits;
 pub mod transactions;
 pub mod transfers;
 

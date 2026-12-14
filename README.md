@@ -269,6 +269,8 @@ rhd transactions options [--since D] [--until D] [--limit N] [--executions] [--a
                                           # options orders: legs + signed premium
 rhd transactions option-events [--since D] [--until D] [--limit N] [--all-accounts]
                                           # exercises, assignments, expirations
+rhd transactions splits [--since D] [--until D] [--limit N] [--all-accounts]
+                                          # stock splits: ratio, shares before and after
 rhd transfers acats [--since D] [--until D] [--limit N]
                                           # ACATS transfers in and out (no cost basis)
 rhd dividends list [--since D] [--until D]     # 1099-DIV raw material

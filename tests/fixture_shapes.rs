@@ -57,6 +57,7 @@ fn collections_use_the_cursor_envelope() {
         "options_positions.json",
         "options_instruments.json",
         "options_events.json",
+        "split_payments.json",
         "documents.json",
     ] {
         let v = fixture(name);
@@ -693,6 +694,56 @@ fn option_events_model_exercise_assignment_and_expiration() {
     assert_eq!(exp["equity_components"].as_array().unwrap().len(), 0);
     assert_eq!(exp["total_cash_amount"], "0", "a bare zero, no decimals");
     assert!(exp["cash_component"].is_null());
+}
+
+// ------------------------------------------------------------ split payments
+
+/// LIVE-VERIFIED 2026-12-14 (docs/api.md §3.15): every
+/// `/corp_actions/v2/split_payments/` row carries this key set, its split
+/// nested, with the instruments by id only (no ticker) and the ratio as a
+/// `multiplier` / `divisor` pair of 14-decimal strings.
+#[test]
+fn split_payments_carry_their_split_and_the_shares_before_and_after() {
+    for r in results("split_payments.json") {
+        for key in [
+            "id",
+            "account_number",
+            "account_number_rhs",
+            "state",
+            "old_shares",
+            "new_shares",
+            "fractional_remainder",
+            "updated_at",
+            "paid_at",
+        ] {
+            assert!(r[key].is_string(), "{key} on {}", r["id"]);
+        }
+        assert!(r["is_primary_account"].is_boolean());
+        let s = &r["split"];
+        for key in [
+            "id",
+            "old_instrument_id",
+            "new_instrument_id",
+            "effective_date",
+            "multiplier",
+            "divisor",
+            "direction",
+            "updated_at",
+        ] {
+            assert!(s[key].is_string(), "split.{key} on {}", r["id"]);
+        }
+        assert!(s.get("symbol").is_none(), "no ticker on the wire");
+        assert_eq!(
+            s["multiplier"]
+                .as_str()
+                .unwrap()
+                .split('.')
+                .nth(1)
+                .map(str::len),
+            Some(14),
+            "14-decimal ratio"
+        );
+    }
 }
 
 // ------------------------------------------------------------ options orders

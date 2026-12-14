@@ -1,6 +1,15 @@
 # Changelog
 
-## v0.7.0 — unreleased
+## v0.8.0 — unreleased
+
+- `rhd transactions splits [--since D] [--until D] [--limit N] [--all-accounts]`
+  (`split-payment-list/v1`) lists the stock splits paid into an account: date, direction,
+  `split_ratio` `{new, old}`, the split's id as `corporate_action_id`, the ticker after (and
+  before, when the instrument changed), and the shares before and after. It reads
+  `/corp_actions/v2/split_payments/`, live-verified 2026-12-14 (docs/api.md §3.15). Neither
+  order feed records a split, so a realized-gains replay needs this read to restate lots.
+
+## v0.7.0
 
 Every command that reads an account names its login with `--profile <NAME>`. There is no
 default profile, a lone profile is never picked, and no variable names one.

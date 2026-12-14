@@ -24,6 +24,7 @@ use std::cell::Cell;
 use std::fmt;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use pk_cli_auth::password_guard::{Unsigned, Why};
 use pk_cli_core::CliError;
 use pk_cli_documents::verify_download;
 use serde::{Deserialize, Serialize};
@@ -379,24 +380,65 @@ impl Rh {
         uuid::Uuid::new_v4().to_string()
     }
 
-    /// Attempt a password login. **One** request; never loops.
-    pub fn login(
+    /// Post the password, once, and say what the answer means of it ([`Unsigned`]),
+    /// for `pk_cli_auth::password_guard::send_password`:
+    ///
+    /// - "Unable to log in with provided credentials" (a 400): refused. Robinhood gives
+    ///   the same answer when it takes the client for a bot, so a refusal on record does
+    ///   not prove the password wrong.
+    /// - The word "locked" in Robinhood's message: locked.
+    /// - No connection, an HTML page (Robinhood's edge, not its sign-in), 400, 403, 404,
+    ///   429, 502, 503, 504: not tried.
+    /// - The post sent with no answer, or another error status: unknown.
+    /// - A device approval or a code wanted: taken. Without a `person` to approve or
+    ///   type, the approval workflow is not opened, so Robinhood sends no push or code
+    ///   for it, and the try is on record as needing a person. A legacy challenge or a
+    ///   code wanted on the token answer itself was raised by the post already.
+    pub fn login_judged(
         &self,
         username: &str,
         password: &str,
         device_token: &str,
         channel: Channel,
-    ) -> Result<LoginOutcome, CliError> {
-        let v = self.post_token(
-            &self.token_form(username, password, device_token, channel),
-            None,
-        )?;
+        person: bool,
+    ) -> Result<LoginOutcome, Unsigned> {
+        let unknown = |e: CliError| {
+            let why = Why::OutcomeUnknown;
+            Unsigned::because(why, e.because(why.reason()))
+        };
+        self.pace();
+        let form = self.token_form(username, password, device_token, channel);
+        let resp = self
+            .post_http
+            .post(format!("{}/oauth2/token/", self.base))
+            .form(&form)
+            .send()
+            .map_err(|e| {
+                let reached = !(e.is_connect() || e.is_builder());
+                let err = CliError::Upstream(format!("contacting Robinhood: {}", e.without_url()));
+                match reached {
+                    true => unknown(err),
+                    false => Unsigned::untried(err),
+                }
+            })?;
+        let status = resp.status().as_u16();
+        let retry_after = header_value(&resp, "retry-after");
+        let text = resp.text().map_err(|e| {
+            unknown(CliError::Upstream(format!(
+                "reading login response: {}",
+                e.without_url()
+            )))
+        })?;
+        let v = judge_login(status, retry_after.as_deref(), &text)?;
+        person_gate(person, &v)?;
+        // Robinhood took the password: what fails from here on says nothing against it.
         self.interpret_login(&v, device_token)
+            .map_err(Unsigned::untried)
     }
 
     /// Turn a token-endpoint response into an outcome.
     ///
-    /// Split out from [`Rh::login`] so the branch logic — the part that
+    /// Split out from [`Rh::login_judged`] so the branch logic — the part that
     /// changes when Robinhood reshapes its auth — is unit-testable offline
     /// against fixtures, with no network involved.
     pub fn interpret_login(&self, v: &Value, device_token: &str) -> Result<LoginOutcome, CliError> {
@@ -526,11 +568,50 @@ impl Rh {
         })
     }
 
-    /// Resume a parked attempt. `code` is `None` for the phone-approval kind.
-    ///
-    /// Exactly one pass; if it fails, it fails. The caller discards the parked
-    /// attempt either way rather than retrying.
-    pub fn resume(
+    /// The part of resuming a parked attempt that sends no password: the code's
+    /// answer, or the wait for the approval on the phone (about two minutes), and the
+    /// workflow's end. It runs before [`resume_post`](Self::resume_post) and outside
+    /// the refresh lock, which a renewal must not wait that long for.
+    pub fn resume_prepare(&self, parked: &Parked, code: Option<&str>) -> Result<(), CliError> {
+        let needs_code =
+            || CliError::Usage("this login needs a code — pass `--code <CODE>`".into());
+        match parked.flow {
+            Flow::Mfa => code.map(drop).ok_or_else(needs_code),
+            Flow::Challenge => {
+                let id = parked
+                    .challenge_id
+                    .as_deref()
+                    .ok_or_else(|| CliError::Other("parked challenge is missing its id".into()))?;
+                match (parked.kind, code) {
+                    (ChallengeKind::Code, Some(c)) => self.respond_challenge(id, c),
+                    (ChallengeKind::Code, None) => Err(needs_code()),
+                    (ChallengeKind::Prompt, _) => self.await_prompt(id),
+                }
+            }
+            Flow::Workflow => {
+                let machine_id = parked.machine_id.as_deref().ok_or_else(|| {
+                    CliError::Other("parked workflow is missing its inquiry id".into())
+                })?;
+                let id = || {
+                    parked.challenge_id.as_deref().ok_or_else(|| {
+                        CliError::Other("parked workflow is missing its challenge id".into())
+                    })
+                };
+                match (parked.kind, code) {
+                    (ChallengeKind::Code, Some(c)) => self.respond_challenge(id()?, c)?,
+                    (ChallengeKind::Code, None) => return Err(needs_code()),
+                    (ChallengeKind::Prompt, _) => self.await_prompt(id()?)?,
+                }
+                self.finish_workflow(machine_id)
+            }
+        }
+    }
+
+    /// The password post that ends a parked attempt, once
+    /// [`resume_prepare`](Self::resume_prepare) is done. Exactly one request. A parked
+    /// `Flow::Mfa` posts its code with the password, so it needs one: without it this
+    /// is a usage error and sends nothing.
+    pub fn resume_post(
         &self,
         parked: &Parked,
         code: Option<&str>,
@@ -538,63 +619,20 @@ impl Rh {
         password: &str,
         channel: Channel,
     ) -> Result<Tokens, CliError> {
-        match parked.flow {
+        let mut form = self.token_form(username, password, &parked.device_token, channel);
+        let challenge = match parked.flow {
             Flow::Mfa => {
                 let code = code.ok_or_else(|| {
                     CliError::Usage("this login needs a code — pass `--code <CODE>`".into())
                 })?;
-                let mut form = self.token_form(username, password, &parked.device_token, channel);
                 form.push(("mfa_code", code.to_string()));
-                let v = self.post_token(&form, None)?;
-                Tokens::from_response(&v)
+                None
             }
-            Flow::Challenge => {
-                let id = parked
-                    .challenge_id
-                    .as_deref()
-                    .ok_or_else(|| CliError::Other("parked challenge is missing its id".into()))?;
-                match (parked.kind, code) {
-                    (ChallengeKind::Code, Some(c)) => self.respond_challenge(id, c)?,
-                    (ChallengeKind::Code, None) => {
-                        return Err(CliError::Usage(
-                            "this login needs a code — pass `--code <CODE>`".into(),
-                        ))
-                    }
-                    (ChallengeKind::Prompt, _) => self.await_prompt(id)?,
-                }
-                let form = self.token_form(username, password, &parked.device_token, channel);
-                let v = self.post_token(&form, Some(id))?;
-                Tokens::from_response(&v)
-            }
-            Flow::Workflow => {
-                let machine_id = parked.machine_id.as_deref().ok_or_else(|| {
-                    CliError::Other("parked workflow is missing its inquiry id".into())
-                })?;
-                match (parked.kind, code) {
-                    (ChallengeKind::Code, Some(c)) => {
-                        let id = parked.challenge_id.as_deref().ok_or_else(|| {
-                            CliError::Other("parked workflow is missing its challenge id".into())
-                        })?;
-                        self.respond_challenge(id, c)?;
-                    }
-                    (ChallengeKind::Code, None) => {
-                        return Err(CliError::Usage(
-                            "this login needs a code — pass `--code <CODE>`".into(),
-                        ))
-                    }
-                    (ChallengeKind::Prompt, _) => {
-                        let id = parked.challenge_id.as_deref().ok_or_else(|| {
-                            CliError::Other("parked workflow is missing its challenge id".into())
-                        })?;
-                        self.await_prompt(id)?;
-                    }
-                }
-                self.finish_workflow(machine_id)?;
-                let form = self.token_form(username, password, &parked.device_token, channel);
-                let v = self.post_token(&form, None)?;
-                Tokens::from_response(&v)
-            }
-        }
+            Flow::Challenge => parked.challenge_id.as_deref(),
+            Flow::Workflow => None,
+        };
+        let v = self.post_token(&form, challenge)?;
+        Tokens::from_response(&v)
     }
 
     /// Exchange a refresh token for a fresh access token.
@@ -1322,6 +1360,76 @@ fn token_answer(
     Err(login_error(&v, status))
 }
 
+/// A taken answer that is no session, with nobody there for it: `needs_person`, and
+/// the approval is not started ([`Rh::interpret_login`] opens it), so no push or code
+/// goes out for a workflow. A legacy challenge or `mfa_required` was raised by the post
+/// already. With a person, or a session, the login goes on.
+fn person_gate(person: bool, v: &Value) -> Result<(), Unsigned> {
+    if person || v.get("access_token").is_some() {
+        return Ok(());
+    }
+    let what = match v.get("verification_workflow").is_some() {
+        true => "this device approved: the approval was not started, so no push or code went out",
+        false => "a verification code, which it may have sent already",
+    };
+    let why = Why::NeedsPerson;
+    Err(Unsigned::because(
+        why,
+        CliError::Auth(format!(
+            "Robinhood took the password and wants {what}, and nobody is here for it"
+        ))
+        .because(why.reason()),
+    ))
+}
+
+/// What the token endpoint's answer to a password says of it: the answer to go on with
+/// when Robinhood took it, else [`Unsigned`] (see [`Rh::login_judged`]).
+fn judge_login(status: u16, retry_after: Option<&str>, text: &str) -> Result<Value, Unsigned> {
+    let unknown = |e: CliError| {
+        let why = Why::OutcomeUnknown;
+        Unsigned::because(why, e.because(why.reason()))
+    };
+    if status == 429 {
+        return Err(Unsigned::untried(throttled(retry_after)));
+    }
+    if looks_like_html(text) {
+        return Err(Unsigned::untried(html_at_login(status)));
+    }
+    let v: Value = match text.trim() {
+        "" => Value::Null,
+        t => serde_json::from_str(t).unwrap_or(Value::Null),
+    };
+    if (200..300).contains(&status)
+        || v.get("challenge").is_some()
+        || v.get("verification_workflow").is_some()
+        || v.get("mfa_required").is_some()
+    {
+        if v.is_null() {
+            return Err(unknown(CliError::Upstream(format!(
+                "Robinhood answered the login (HTTP {status}) with nothing readable"
+            ))));
+        }
+        return Ok(v);
+    }
+    let said = provider_detail(&v).unwrap_or_default().to_lowercase();
+    let locked = said
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| word == "locked");
+    let e = login_error(&v, status);
+    if locked {
+        let why = Why::Locked;
+        return Err(Unsigned::because(why, e.because(why.reason())));
+    }
+    if said.starts_with("unable to log in with provided credentials") {
+        let why = Why::Refused;
+        return Err(Unsigned::because(why, e.because(why.reason())));
+    }
+    match status {
+        400 | 403 | 404 | 502 | 503 | 504 => Err(Unsigned::untried(e)),
+        _ => Err(unknown(e)),
+    }
+}
+
 /// The token endpoint's answer to a renewal, for a test outside this module.
 #[cfg(test)]
 pub(crate) fn renewal_answer(status: u16, text: &str) -> Result<Value, CliError> {
@@ -1401,6 +1509,96 @@ pub(crate) fn now_unix() -> u64 {
 
 #[cfg(test)]
 mod tests {
+
+    /// Nobody there: a session goes on, and a device approval, a legacy challenge or a
+    /// code on the token answer is `needs_person`, the approval not started. With a
+    /// person each goes on to `interpret_login`.
+    /// A parked MFA attempt posts its code with the password: without one nothing is
+    /// sent (the error comes before any request, so this reaches no network).
+    #[test]
+    fn a_parked_mfa_post_needs_its_code() {
+        let parked = Parked {
+            flow: Flow::Mfa,
+            kind: ChallengeKind::Code,
+            workflow_id: None,
+            machine_id: None,
+            challenge_id: None,
+            device_token: "dummy-device".into(),
+        };
+        let e = rh()
+            .resume_post(&parked, None, "owner1", "dummy-pw", Channel::Sms)
+            .unwrap_err();
+        assert_eq!(e.exit_code(), 2, "{e}");
+        assert!(e.to_string().contains("--code"), "{e}");
+    }
+
+    #[test]
+    fn without_a_person_only_a_session_goes_on() {
+        use pk_cli_auth::password_guard::Why;
+        for (body, session) in [
+            (json!({"access_token": "dummy"}), true),
+            (json!({"verification_workflow": {"id": "dummy"}}), false),
+            (json!({"mfa_required": true}), false),
+            (json!({"challenge": {"id": "dummy", "type": "sms"}}), false),
+        ] {
+            assert!(person_gate(true, &body).is_ok(), "{body}");
+            match person_gate(false, &body) {
+                Ok(()) => assert!(session, "{body}"),
+                Err(u) => {
+                    assert!(!session, "{body}");
+                    assert_eq!(u.why, Some(Why::NeedsPerson), "{body}");
+                    assert!(u.error.to_string().contains("nobody is here"), "{body}");
+                }
+            }
+        }
+    }
+
+    /// What each answer to the password says of it.
+    #[test]
+    fn a_login_answer_is_judged() {
+        use pk_cli_auth::password_guard::Why;
+        let judged = |status: u16, body: &str| match judge_login(status, None, body) {
+            Ok(_) => Some(None),
+            Err(u) => u.why.map(Some),
+        };
+        let refused = r#"{"detail":"Unable to log in with provided credentials."}"#;
+        assert_eq!(judged(400, refused), Some(Some(Why::Refused)));
+        assert_eq!(
+            judged(400, r#"{"detail":"Your account is locked."}"#),
+            Some(Some(Why::Locked))
+        );
+        for not_locked in [
+            r#"{"detail":"Requests are blocked."}"#,
+            r#"{"detail":"Account unlocked."}"#,
+        ] {
+            assert_eq!(judged(400, not_locked), None, "{not_locked}");
+        }
+        for (status, body) in [
+            (400, r#"{"detail":"bad request"}"#),
+            (403, r#"{"detail":"forbidden"}"#),
+            (429, r#"{"detail":"slow down"}"#),
+            (503, ""),
+            (403, "<!DOCTYPE html><html>edge</html>"),
+        ] {
+            assert_eq!(judged(status, body), None, "{status} {body}");
+        }
+        for (status, body) in [(500, ""), (401, r#"{"detail":"x"}"#), (200, "")] {
+            assert_eq!(
+                judged(status, body),
+                Some(Some(Why::OutcomeUnknown)),
+                "{status} {body}"
+            );
+        }
+        for body in [
+            r#"{"access_token":"x"}"#,
+            r#"{"verification_workflow":{"id":"x"}}"#,
+            r#"{"mfa_required":true}"#,
+        ] {
+            assert_eq!(judged(200, body), Some(None), "{body}");
+        }
+        assert_eq!(judged(400, r#"{"challenge":{"id":"x"}}"#), Some(None));
+    }
+
     use super::*;
 
     fn rh() -> Rh {

@@ -165,6 +165,9 @@ enum AuthCmd {
     Logout(LogoutArgs),
     /// Raw keychain write for rotation / headless setup.
     SetCredential(SetCredentialArgs),
+    /// Send the stored password once more, after a try that did not sign in stopped
+    /// every login without a person from sending it (auth-retry/v1). Asks first.
+    Retry(RetryCmdArgs),
 }
 
 /// `auth login`: the family's `--browser` first (it is the way in), then
@@ -332,6 +335,16 @@ enum ProfilesCmd {
     },
     /// Make a profile the default for later commands.
     Use { name: String },
+}
+
+/// `auth retry`'s flags: the shared ones, and where a code goes, as `auth login` has.
+#[derive(clap::Args, Debug)]
+struct RetryCmdArgs {
+    #[command(flatten)]
+    base: pk_cli_auth::password_guard::RetryArgs,
+    /// Where to send the verification code when a challenge is raised.
+    #[arg(long, value_enum, default_value = "sms")]
+    channel: client::Channel,
 }
 
 #[derive(Subcommand, Debug)]
@@ -812,6 +825,7 @@ fn auth_cmd(cli: &Cli, cmd: &AuthCmd, store: &ConfigStore, cfg: Config) -> Resul
                 code: args.code.as_deref(),
                 resume: args.resume,
                 channel: args.channel,
+                retry: None,
             },
         ),
         AuthCmd::Status(args) => commands::auth::status(
@@ -824,6 +838,9 @@ fn auth_cmd(cli: &Cli, cmd: &AuthCmd, store: &ConfigStore, cfg: Config) -> Resul
         AuthCmd::Logout(_) => unreachable!("served before the config is loaded"),
         AuthCmd::SetCredential(args) => {
             commands::auth::set_credential(&cli.common, store, cfg, &profile, args)
+        }
+        AuthCmd::Retry(args) => {
+            commands::auth::retry(&cli.common, store, cfg, &profile, &args.base, args.channel)
         }
     }
 }

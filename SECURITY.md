@@ -42,7 +42,9 @@ per profile:
   otherwise stop them.
 - **A parked mid-challenge login** (`<profile>/pending`). Short-lived and
   single-use: deleted on the next `--code` attempt whether it succeeds or
-  fails.
+  fails, unless the password guard stopped that attempt before it sent anything.
+- **What came of the last password try** (`<profile>/password-guard`): when and
+  why the stored password was not taken, which stops later sends. No secret.
 - **The `--http` bearer token**, only if you use `rhd mcp --http` (below). It
   is not per profile: the keychain item `mcp-http-token`, or `RHD_MCP_TOKEN`,
   with **a copy in your Cloudflare Worker** as its `HOME_ROBINHOOD_TOKEN`

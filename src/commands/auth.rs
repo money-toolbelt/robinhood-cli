@@ -35,6 +35,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::creds::Creds;
 use pk_cli_auth::password_guard::{
     send_password, PasswordBlock, PasswordGuard, RetryArgs, RetryDone, Sender, Unsigned, Why,
 };
@@ -44,7 +45,7 @@ use pk_cli_auth::{AuthMethod, AuthStatus, LoginArgs, SetCredentialArgs};
 use pk_cli_browser::{BrowserError, Confirm, Launch};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::{CliError, CommonArgs};
-use pk_cli_secrets::{CredentialStore, Secret};
+use pk_cli_secrets::Secret;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -71,7 +72,7 @@ pub fn login(
     profile: &str,
     input: &LoginInput<'_>,
 ) -> Result<(), CliError> {
-    let creds = CredentialStore::for_binary(config::BIN);
+    let creds = Creds::for_binary();
     let rh = Rh::new()?;
 
     let username = resolve_username(&cfg, profile, input, common)?;
@@ -219,7 +220,7 @@ pub fn login(
 /// steps and `profile`'s record and parked attempt.
 #[allow(clippy::too_many_arguments)]
 fn resume_parked(
-    creds: &CredentialStore,
+    creds: &Creds,
     rh: &Rh,
     profile: &str,
     parked: &Parked,
@@ -431,7 +432,7 @@ pub fn retry(
     args: &RetryArgs,
     channel: Channel,
 ) -> Result<(), CliError> {
-    let creds = CredentialStore::for_binary(config::BIN);
+    let creds = Creds::for_binary();
     let Some(block) = load_guard(&creds, profile)?.record().cloned() else {
         let done = RetryDone::nothing(creds.get(&config::token_key(profile))?.is_some(), None);
         if common.json {
@@ -486,7 +487,7 @@ fn finish(
     common: &CommonArgs,
     store: &ConfigStore,
     cfg: &mut Config,
-    creds: &CredentialStore,
+    creds: &Creds,
     rh: &Rh,
     profile: &str,
     username: &str,
@@ -549,19 +550,18 @@ fn note_login(
     accounts: &[Value],
     complete: bool,
 ) {
-    let entry = cfg.profiles.entry(profile.to_string()).or_default();
-    if let Some(u) = username {
-        entry.username = Some(u.to_string());
-    }
-    if entry.account.is_none() && complete && accounts.len() == 1 {
-        entry.account = accounts[0]
-            .get("account_number")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-    }
-    if cfg.default_profile.is_none() {
-        cfg.default_profile = Some(profile.to_string());
-    }
+    // The profile is configured: every login names one that is.
+    let _ = cfg.update_profile(profile, |entry| {
+        if let Some(u) = username {
+            entry.username = Some(u.to_string());
+        }
+        if entry.account.is_none() && complete && accounts.len() == 1 {
+            entry.account = accounts[0]
+                .get("account_number")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+        }
+    });
 }
 
 /// `rhd auth login --browser`: the owner signs in on robinhood.com in the
@@ -584,7 +584,7 @@ pub fn browser_login(
     overwrite: bool,
 ) -> Result<(), CliError> {
     let launch = browser_launch(profile, fresh_profile, overwrite, common.quiet)?;
-    let creds = CredentialStore::for_binary(config::BIN);
+    let creds = Creds::for_binary();
     // With no Chrome to open there is no sign-in to protect, and the keychain is left
     // alone.
     if !chrome_is_missing(std::env::var_os("RHD_CHROME")) {
@@ -735,7 +735,7 @@ fn through_the_window(
 /// so one household login's sign-in never opens already signed in as another.
 ///
 /// A login profile whose name a Chrome profile cannot carry (one made before
-/// the rule, or named by `--profile` or `RHD_PROFILE` on a fresh install) is
+/// the rule) is
 /// refused here, before Chrome starts: the name is checked and never rewritten,
 /// so it can never land on another login's profile. `--fresh-profile` needs no
 /// name, so it still signs such a login in.
@@ -944,7 +944,7 @@ pub fn import_session(
     RefreshLock::for_binary(config::BIN)?.try_hold(|| Ok(()))?;
     let raw = read_capture(common, non_interactive)?;
     let checked = prove_import(&raw, Source::Stdin, prove_session)?;
-    let creds = CredentialStore::for_binary(config::BIN);
+    let creds = Creds::for_binary();
     store_import(common, store, cfg, profile, checked, |tokens| {
         store_session(&creds, profile, tokens)
     })
@@ -1237,7 +1237,7 @@ pub fn status(
     account_flag: Option<&str>,
     verify: bool,
 ) -> Result<(), CliError> {
-    let creds = CredentialStore::for_binary(config::BIN);
+    let creds = Creds::for_binary();
     let stored = cfg.profile(profile);
 
     let mut s = AuthStatus::new(true, false, AuthMethod::Password);
@@ -1343,7 +1343,7 @@ fn browser_profile_status(
 
 /// Store a session a login obtained, under the lock a renewal holds, so a
 /// renewal in flight cannot overwrite it with the old session's tokens.
-fn store_session(creds: &CredentialStore, profile: &str, tokens: &Tokens) -> Result<(), CliError> {
+fn store_session(creds: &Creds, profile: &str, tokens: &Tokens) -> Result<(), CliError> {
     RefreshLock::for_binary(config::BIN)?
         .store_signin(|| creds.set(&config::token_key(profile), &tokens.to_secret()))
 }
@@ -1351,18 +1351,14 @@ fn store_session(creds: &CredentialStore, profile: &str, tokens: &Tokens) -> Res
 /// Delete a profile's session, under the lock a renewal holds if it can be had,
 /// so a renewal in flight cannot store it again after. The delete runs either
 /// way: the lock must not keep a credential on the machine.
-pub(crate) fn forget_session(creds: &CredentialStore, profile: &str) -> Result<(), CliError> {
+pub(crate) fn forget_session(creds: &Creds, profile: &str) -> Result<(), CliError> {
     RefreshLock::forget_for_binary(config::BIN, || creds.delete(&config::token_key(profile)))
         .map(|_| ())
 }
 
 /// One keychain item of a logout or a removal. The session goes under the lock a
 /// renewal holds ([`forget_session`]), the rest directly.
-pub(crate) fn delete_item(
-    creds: &CredentialStore,
-    profile: &str,
-    key: &str,
-) -> Result<(), CliError> {
+pub(crate) fn delete_item(creds: &Creds, profile: &str, key: &str) -> Result<(), CliError> {
     if key == config::token_key(profile) {
         forget_session(creds, profile)
     } else {
@@ -1370,13 +1366,11 @@ pub(crate) fn delete_item(
     }
 }
 
-/// Which login `auth logout` is for. A name from `--profile` or `$RHD_PROFILE` is
+/// Which login `auth logout` is for: the name `--profile` gives, which it must. It is
 /// taken as given: every step but the config entry needs only the name, a config that
 /// cannot be parsed must not stop them, and a failed first sign-in leaves a kept
 /// profile under a name the config never recorded, which nothing else can reach. Reads
-/// stay strict ([`Config::require_profile`]). Without a name the answer is in the
-/// config, and this does not guess: the default name could log out the wrong login, or
-/// none, and say it had.
+/// stay strict. A configured profile's items are found under its storage name.
 ///
 /// The name only ever becomes keychain accounts and the crate's profile lookup, which
 /// refuses anything but 1 to 64 ASCII letters, digits, `-` or `_`, so it cannot leave
@@ -1385,23 +1379,33 @@ pub(crate) fn logout_target(
     cfg: &Result<Config, CliError>,
     flag: Option<&str>,
 ) -> Result<String, CliError> {
-    if let Some(named) = config::named_profile(flag) {
-        return Ok(named);
+    let Some(named) = flag.filter(|f| !f.is_empty()) else {
+        let known = match cfg {
+            Ok(cfg) => cfg.profile_names(),
+            Err(_) => "the config file does not read".into(),
+        };
+        return Err(CliError::Usage(format!(
+            "`rhd auth logout` acts on one login and needs `--profile <NAME>`; there is no \
+             default profile (profiles: {known})"
+        ))
+        .because(pk_cli_core::Reason::ProfileRequired));
+    };
+    if let Ok(cfg) = cfg {
+        let stored = pk_cli_config::profile::ProfileName::parse(named)
+            .ok()
+            .and_then(|n| cfg.profiles.stored(&n).ok());
+        if let Some(stored) = stored {
+            config::set_storage(named, stored.storage().as_str());
+        }
     }
-    match cfg {
-        Ok(cfg) => cfg.require_profile(None),
-        Err(e) => Err(CliError::Other(format!(
-            "{e}. That file says which login to log out, so nothing is cleared yet: name it \
-             with `rhd auth logout --profile <NAME>`"
-        ))),
-    }
+    Ok(named.to_string())
 }
 
 /// Said after logging out a name the config does not know, so a mistyped name does not
 /// read as having logged the real login out.
 fn unconfigured_note(cfg: &Result<Config, CliError>, profile: &str) -> Option<String> {
     let cfg = cfg.as_ref().ok()?;
-    (!cfg.profiles.is_empty() && !cfg.profiles.contains_key(profile)).then(|| {
+    (!cfg.profiles.is_empty() && cfg.profile(profile).is_none()).then(|| {
         format!(
             "note: `{profile}` is not a configured login (known: {}); this cleared only what \
              was stored under that name",
@@ -1417,7 +1421,7 @@ pub fn logout(
     profile: &str,
     forget: bool,
 ) -> Result<(), CliError> {
-    let creds = CredentialStore::for_binary(config::BIN);
+    let creds = Creds::for_binary();
     let note = unconfigured_note(&cfg, profile);
     let token_removed = std::cell::Cell::new(false);
     let finished = finish_logout(
@@ -1521,12 +1525,14 @@ fn finish_logout(
         const ENTRY: &str = "this login's config entry";
         match cfg {
             Err(e) => steps.failed(ENTRY, e),
-            Ok(mut cfg) if steps.is_clean() => {
-                cfg.profiles.remove(profile);
-                if cfg.default_profile.as_deref() == Some(profile) {
-                    cfg.default_profile = None;
-                }
-                if let Err(e) = store.save(&cfg) {
+            Ok(_) if steps.is_clean() => {
+                let removed = store.update(|cfg: &mut Config| {
+                    if let Ok(name) = pk_cli_config::profile::ProfileName::parse(profile) {
+                        cfg.profiles.remove(&name);
+                    }
+                    Ok(())
+                });
+                if let Err(e) = removed {
                     steps.failed(ENTRY, e);
                 }
             }
@@ -1689,12 +1695,12 @@ pub(crate) fn logout_browser(
 
 pub fn set_credential(
     common: &CommonArgs,
-    store: &ConfigStore,
-    mut cfg: Config,
+    _store: &ConfigStore,
+    _cfg: Config,
     profile: &str,
     args: &SetCredentialArgs,
 ) -> Result<(), CliError> {
-    let creds = CredentialStore::for_binary(config::BIN);
+    let creds = Creds::for_binary();
     let key = config::password_key(profile);
     if creds.get(&key)?.is_some() && !args.overwrite {
         return Err(CliError::Usage(format!(
@@ -1707,10 +1713,6 @@ pub fn set_credential(
         return Err(CliError::Usage("the supplied password was empty".into()));
     }
     store_new_password(&creds, profile, &secret)?;
-
-    // Make sure the profile exists, so `profiles list` shows what was just set.
-    cfg.profiles.entry(profile.to_string()).or_default();
-    store.save(&cfg)?;
 
     if !common.quiet {
         eprintln!("password stored for profile `{profile}`");
@@ -1736,16 +1738,23 @@ fn resolve_username(
             return Ok(u.trim().to_string());
         }
     }
-    Err(CliError::Usage(format!(
-        "no username for profile `{profile}` — pass `--username <EMAIL>` or set it with \
-         `rhd profiles add {profile} --username <EMAIL>`"
-    )))
+    Err(CliError::Usage(no_username(profile)))
+}
+
+/// The remedy when no username is known: the flag, or the profile's setting. `profiles
+/// add` takes a name only, so the setting is `config set`'s.
+fn no_username(profile: &str) -> String {
+    format!(
+        "no username for profile `{profile}` — pass `--username <EMAIL>`, or add the profile \
+         with `rhd profiles add {profile}` if it is not listed and then set its username with \
+         `rhd config set {profile}.username <EMAIL>`"
+    )
 }
 
 /// Get the password, storing it when it arrives from an explicit source so a
 /// later `--code` resume can re-present it without asking again.
 fn resolve_password(
-    creds: &CredentialStore,
+    creds: &Creds,
     profile: &str,
     input: &LoginInput<'_>,
     common: &CommonArgs,
@@ -2168,18 +2177,17 @@ mod tests {
     #[test]
     fn a_sole_account_becomes_the_default() {
         let one = [json!({"account_number": "SAMPLE01"})];
-        let mut cfg = Config::default();
+        let mut cfg = configured(&["primary"]);
         note_login(&mut cfg, "primary", Some("user@example.com"), &one, true);
         let p = cfg.profile("primary").unwrap();
         assert_eq!(p.account.as_deref(), Some("SAMPLE01"));
         assert_eq!(p.username.as_deref(), Some("user@example.com"));
-        assert_eq!(cfg.default_profile.as_deref(), Some("primary"));
 
         let many = [
             json!({"account_number": "SAMPLE01"}),
             json!({"account_number": "SAMPLE02"}),
         ];
-        let mut cfg = Config::default();
+        let mut cfg = configured(&["primary"]);
         note_login(&mut cfg, "primary", None, &many, true);
         assert_eq!(
             cfg.profile("primary").unwrap().account,
@@ -2187,7 +2195,7 @@ mod tests {
             "must not guess between several accounts"
         );
 
-        let mut cfg = Config::default();
+        let mut cfg = configured(&["primary"]);
         note_login(&mut cfg, "primary", None, &one, false);
         assert_eq!(
             cfg.profile("primary").unwrap().account,
@@ -2196,13 +2204,29 @@ mod tests {
         );
     }
 
+    /// A config with the profile `dummy-one`, nothing set: what every login runs with.
+    fn one_profile() -> Config {
+        configured(&["dummy-one"])
+    }
+
+    /// A config with these profiles, nothing set.
+    fn configured(names: &[&str]) -> Config {
+        let mut cfg = Config::default();
+        for name in names {
+            cfg.profiles
+                .add(pk_cli_config::profile::ProfileName::parse(name).unwrap());
+        }
+        cfg
+    }
+
     /// An import names no username, so it keeps the configured one; an
-    /// existing default profile or account is never replaced.
+    /// existing account is never replaced.
     #[test]
     fn a_login_keeps_what_is_already_configured() {
-        let mut cfg = Config::default();
+        let mut cfg = configured(&["spouse", "primary"]);
         note_login(&mut cfg, "spouse", Some("user@example.com"), &[], true);
-        cfg.profiles.get_mut("spouse").unwrap().account = Some("SAMPLE02".into());
+        cfg.update_profile("spouse", |p| p.account = Some("SAMPLE02".into()))
+            .unwrap();
 
         let one = [json!({"account_number": "SAMPLE01"})];
         note_login(&mut cfg, "spouse", None, &one, true);
@@ -2211,7 +2235,6 @@ mod tests {
         let spouse = cfg.profile("spouse").unwrap();
         assert_eq!(spouse.username.as_deref(), Some("user@example.com"));
         assert_eq!(spouse.account.as_deref(), Some("SAMPLE02"));
-        assert_eq!(cfg.default_profile.as_deref(), Some("spouse"));
     }
 
     fn report(shape: capture::Shape, renewable: bool, device: bool) -> SessionImport {
@@ -2677,7 +2700,7 @@ mod tests {
                     finish_window(
                         &quiet,
                         &store,
-                        Config::default(),
+                        one_profile(),
                         "dummy-one",
                         &raw,
                         &memory,
@@ -2693,10 +2716,9 @@ mod tests {
             assert_eq!(saved.as_deref(), Some(token.as_str()), "{status} {body}");
             let cfg: Config = store.load().unwrap();
             assert!(
-                cfg.profiles["dummy-one"].account.is_none(),
+                cfg.profile("dummy-one").unwrap().account.is_none(),
                 "{status} {body}"
             );
-            assert_eq!(cfg.default_profile.as_deref(), Some("dummy-one"));
         }
     }
 
@@ -3191,17 +3213,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = ConfigStore::new(config::BIN).with_override(Some(dir.path().join("c.json")));
         let mut cfg = Config::default();
-        cfg.profiles
-            .insert("dummy-second".into(), Default::default());
+        cfg.add_profile("dummy-second");
         store.save(&cfg).unwrap();
 
         let loaded: Result<Config, CliError> = store.load();
-        let refused = loaded
-            .as_ref()
-            .unwrap()
-            .require_profile(Some("dummy-first"))
-            .unwrap_err();
-        assert_eq!(refused.exit_code(), 4, "{refused}");
+        // A read of a name the config does not know is refused; a logout takes it.
+        let refused = pk_cli_config::profile::require_without_adopt(
+            Some("dummy-first"),
+            &loaded.as_ref().unwrap().profiles,
+            config::BIN,
+        )
+        .unwrap_err();
+        assert_eq!(refused.exit_code(), 2, "{refused}");
 
         let name = logout_target(&loaded, Some("dummy-first")).unwrap();
         assert_eq!(name, "dummy-first");
@@ -3232,7 +3255,7 @@ mod tests {
         assert!(!kept.exists());
         assert!(deleted.contains(&config::token_key("dummy-first")));
         let cfg: Config = store.load().unwrap();
-        assert!(cfg.profiles.contains_key("dummy-second"));
+        assert!(cfg.has_profile("dummy-second"));
         assert!(unconfigured_note(&Ok(cfg), "dummy-second").is_none());
     }
 
@@ -3272,7 +3295,7 @@ mod tests {
                 finish_window(
                     &common,
                     &store,
-                    Config::default(),
+                    one_profile(),
                     "dummy-one",
                     &raw,
                     &memory,
@@ -3287,7 +3310,7 @@ mod tests {
         assert_eq!(reads.get(), 1);
         assert_eq!(saved.as_deref(), Some(token.as_str()));
         let cfg: Config = store.load().unwrap();
-        assert!(cfg.profiles.contains_key("dummy-one"));
+        assert!(cfg.has_profile("dummy-one"));
     }
 
     /// With no page from the hook there is no proof, and it does not go and read.
@@ -3305,7 +3328,7 @@ mod tests {
         let err = finish_window(
             &CommonArgs::default(),
             &store,
-            Config::default(),
+            one_profile(),
             "dummy-one",
             &raw,
             &WindowMemory::default(),
@@ -3495,7 +3518,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = ConfigStore::new(config::BIN).with_override(Some(dir.path().join("c.json")));
         let mut cfg = Config::default();
-        cfg.profiles.insert("dummy-one".into(), Default::default());
+        cfg.add_profile("dummy-one");
 
         let in_use = || {
             Err(BrowserError::ProfileInUse(
@@ -3563,7 +3586,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = ConfigStore::new(config::BIN).with_override(Some(dir.path().join("c.json")));
         let mut cfg = Config::default();
-        cfg.profiles.insert("dummy-one".into(), Default::default());
+        cfg.add_profile("dummy-one");
         let removed = std::cell::Cell::new(false);
         let finished = finish_logout(
             &store,
@@ -3600,11 +3623,8 @@ mod tests {
     fn a_refused_forget_leaves_the_login_configured_for_the_retry() {
         let dir = tempfile::tempdir().unwrap();
         let store = ConfigStore::new(config::BIN).with_override(Some(dir.path().join("c.json")));
-        let mut cfg = Config {
-            default_profile: Some("dummy-one".into()),
-            ..Config::default()
-        };
-        cfg.profiles.insert("dummy-one".into(), Default::default());
+        let mut cfg = Config::default();
+        cfg.add_profile("dummy-one");
         store.save(&cfg).unwrap();
 
         let err = finish_logout(
@@ -3622,7 +3642,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.exit_code(), 1);
         let saved: Config = store.load().unwrap();
-        assert!(saved.profiles.contains_key("dummy-one"));
+        assert!(saved.has_profile("dummy-one"));
 
         assert!(!finish_logout(
             &store,
@@ -3634,8 +3654,7 @@ mod tests {
         )
         .unwrap());
         let saved: Config = store.load().unwrap();
-        assert!(!saved.profiles.contains_key("dummy-one"));
-        assert_eq!(saved.default_profile, None);
+        assert!(!saved.has_profile("dummy-one"));
     }
 
     /// A keychain step that fails stops nothing: every later item is still
@@ -3646,7 +3665,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = ConfigStore::new(config::BIN).with_override(Some(dir.path().join("c.json")));
         let mut cfg = Config::default();
-        cfg.profiles.insert("dummy-one".into(), Default::default());
+        cfg.add_profile("dummy-one");
         store.save(&cfg).unwrap();
 
         let root = tempfile::tempdir().unwrap();
@@ -3701,7 +3720,7 @@ mod tests {
             assert!(message.contains(needle), "missing {needle:?} in: {message}");
         }
         let saved: Config = store.load().unwrap();
-        assert!(saved.profiles.contains_key("dummy-one"));
+        assert!(saved.has_profile("dummy-one"));
     }
 
     /// A config entry that cannot be written comes last, so everything else is
@@ -3713,7 +3732,7 @@ mod tests {
         std::fs::write(&blocked, "").unwrap();
         let store = ConfigStore::new(config::BIN).with_override(Some(blocked.join("c.json")));
         let mut cfg = Config::default();
-        cfg.profiles.insert("dummy-one".into(), Default::default());
+        cfg.add_profile("dummy-one");
 
         let err = finish_logout(
             &store,

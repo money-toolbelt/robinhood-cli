@@ -18,9 +18,9 @@ pub mod profiles;
 pub mod transactions;
 pub mod transfers;
 
+use crate::creds::Creds;
 use pk_cli_auth::refresh_lock::{RefreshLock, Renewing};
 use pk_cli_core::{output, CliError, CommonArgs, Money};
-use pk_cli_secrets::CredentialStore;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -186,7 +186,7 @@ pub struct Ctx {
     /// Brokerage account number to act on, once resolved.
     pub account: Option<String>,
     pub rh: Rh,
-    creds: CredentialStore,
+    creds: Creds,
 }
 
 impl Ctx {
@@ -202,7 +202,7 @@ impl Ctx {
             profile,
             account,
             rh: Rh::new()?,
-            creds: CredentialStore::for_binary(config::BIN),
+            creds: Creds::for_binary(),
         })
     }
 

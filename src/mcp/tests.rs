@@ -650,7 +650,8 @@ fn a_missing_session_asks_for_the_browser_login_in_a_terminal() {
 fn an_unchosen_profile_keeps_its_kind_and_reads_nothing() {
     for (why, kind) in [
         (
-            CliError::Usage("several login profiles are configured (a, b)".into()),
+            CliError::Usage("this command acts on an account and needs `--profile <NAME>`".into())
+                .because(pk_cli_core::Reason::ProfileRequired),
             "usage:",
         ),
         (
@@ -666,7 +667,10 @@ fn an_unchosen_profile_keeps_its_kind_and_reads_nothing() {
                 text.contains("no Robinhood login profile could be chosen"),
                 "{name}: {text}"
             );
-            assert!(text.contains("`rhd profiles use <NAME>`"), "{name}: {text}");
+            assert!(
+                text.contains("`rhd mcp --profile <NAME>`"),
+                "{name}: {text}"
+            );
         }
         assert!(t.source().calls().is_empty());
     }

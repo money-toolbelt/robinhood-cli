@@ -345,8 +345,8 @@ out with a warning.
 
 A name a Chrome profile cannot carry (anything but 1 to 64 ASCII letters, digits,
 `-` or `_`) is checked and never rewritten, so it can never land on another login's
-profile. `rhd profiles add` already refused all but an over-long one, but
-`--profile` or `RHD_PROFILE` on a fresh install can name any. `--browser` refuses
+profile. Since 0.7.0 every profile name is one (`rhd profiles add` refuses an
+over-long one), but a profile of 0.6 may still carry another. `--browser` refuses
 it, exit 2, before Chrome starts; `--browser --fresh-profile` signs it in, since a
 scratch profile needs no name; and its logout finishes, since it never had a
 profile to remove.
@@ -949,7 +949,7 @@ themselves unverified; if options/crypto valuation lands (§7), extend
 
 Deactivated accounts are skipped. Unlike every other read, a profile's
 **persisted default account does not scope this command** — only an explicit
-`-a`/`RHD_ACCOUNT` narrows it — because a config default silently turning
+`-a` narrows it — because a config default silently turning
 the household figure into one account's balance is exactly the misreport the
 rollup exists to avoid.
 
@@ -1224,8 +1224,7 @@ options` and `transactions option-events` take **`--all-accounts`**, which
 
 The fan-out is bounded — one pass over a handful of accounts, each read
 paginated under §3.1's cap — with no retry anywhere: a failed account read
-fails the command. `--all-accounts` conflicts with `-a/--account` (and
-`RHD_ACCOUNT`), a usage error raised before the keychain or the network is
+fails the command. `--all-accounts` conflicts with `-a/--account`, a usage error raised before the keychain or the network is
 touched; a profile's persisted default account is ignored under it.
 
 ---

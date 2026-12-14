@@ -112,6 +112,47 @@ jobs:
             mkdir -p "bin/$t"
             cp "target/$t/release/$exe" "bin/$t/"
           done
+      # No published binary holds the tests' keychain (the cargo feature
+      # `test-keys`): every target's binary and what each tarball holds are
+      # searched for its name. grep exits 1 for "not found"; only that lets the
+      # release go on.
+      - name: Search every binary for the tests' names
+        run: |
+          set -euo pipefail
+          held() {
+            code=0
+            grep -aq RHD_TEST_KEYS "$1" || code=$?
+            case "$code" in
+              1) ;;
+              0) echo "::error::$2 holds RHD_TEST_KEYS"; exit 1 ;;
+              *) echo "::error::$2 could not be searched (grep exit $code)"; exit 1 ;;
+            esac
+          }
+          for t in ${{ matrix.targets }}; do
+            exe=rhd
+            case "$t" in *windows*) exe=rhd.exe ;; esac
+            held "target/$t/release/$exe" "the $t binary"
+            unpacked="$(mktemp -d)"
+            tar -C "$unpacked" -xzf "rhd-$t.tar.gz"
+            held "$unpacked/$exe" "rhd-$t.tar.gz"
+          done
+      # A binary that fails at startup is not published. This runs only what exits
+      # before any key is read: an account command without --profile is exit 2.
+      - name: Run what this runner can run
+        run: |
+          set -euo pipefail
+          case "$RUNNER_OS" in
+            macOS) b=target/aarch64-apple-darwin/release/rhd ;;
+            Windows) b=target/x86_64-pc-windows-msvc/release/rhd.exe ;;
+            *) b=target/x86_64-unknown-linux-gnu/release/rhd ;;
+          esac
+          "$b" --version
+          XDG_CONFIG_HOME="$(mktemp -d)"
+          HOME="$XDG_CONFIG_HOME/home"
+          USERPROFILE="$HOME"
+          export HOME XDG_CONFIG_HOME USERPROFILE
+          set +e; "$b" positions list --json > /dev/null 2>&1; code=$?; set -e
+          test "$code" -eq 2
       # Claude Desktop picks a binary by OS, not by CPU, so the .mcpb carries
       # one universal macOS binary.
       - name: Universal macOS binary

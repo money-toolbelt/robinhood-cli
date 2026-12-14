@@ -1,8 +1,9 @@
 //! `rhd mcp --http` end to end: the real binary on 127.0.0.1, driven with raw
 //! HTTP the way the deploy-your-own connector's Worker reaches it through a
 //! tunnel. Keychain-free: the bearer token comes from `RHD_MCP_TOKEN`, and
-//! the scratch config holds two profiles and selects neither, so the one
-//! call made fails on choosing a profile before any keychain read. The rules
+//! the server starts with no `--profile` beside a scratch config of two
+//! profiles, so the one call made fails on naming a profile before any
+//! keychain read. The rules
 //! the server enforces are cli-common's, tested there; this holds rhd to
 //! them.
 
@@ -21,8 +22,7 @@ const TOOLS: [&str; 3] = [
     "robinhood_documents",
 ];
 
-/// A config of one test's own, removed with it: two profiles, neither
-/// selected.
+/// A config of one test's own, removed with it: two profiles.
 struct Scratch(tempfile::TempDir);
 
 impl Scratch {
@@ -189,8 +189,8 @@ fn the_worker_gets_the_three_read_only_tools_with_the_token_only() {
         .collect();
     assert_eq!(names, TOOLS);
 
-    // A call goes through to the tool, which cannot choose between the two
-    // profiles and says so before any keychain read.
+    // A call goes through to the tool. The server was started without --profile, and
+    // a profile is never picked, so the call says to name one, before any keychain read.
     let (_, call) = s.post(
         Some(TOKEN),
         json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
@@ -199,7 +199,7 @@ fn the_worker_gets_the_three_read_only_tools_with_the_token_only() {
     assert_eq!(call["result"]["isError"], true, "{call}");
     let text = call["result"]["content"][0]["text"].as_str().unwrap();
     assert!(
-        text.starts_with("usage:") && text.contains("several login profiles"),
+        text.starts_with("usage:") && text.contains("--profile"),
         "{text}"
     );
 }

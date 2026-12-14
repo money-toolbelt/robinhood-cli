@@ -1,5 +1,64 @@
 # Changelog
 
+## v0.7.0 — unreleased
+
+Every command that reads an account names its login with `--profile <NAME>`. There is no
+default profile, a lone profile is never picked, and no variable names one.
+
+- Without `--profile` an account command exits 2 and lists the profiles; a name the config
+  does not know is the same usage error. `profiles …`, `config …`, `info`, `completions` and
+  `self-update` take no `--profile`. `-p` is gone.
+- `default_profile` in the config changes nothing and is dropped at the next write. `rhd
+  profiles use`, `$RHD_PROFILE` and `$RHD_ACCOUNT` are gone. The brokerage account is `-a`,
+  else the profile's `account` setting, which a person sets.
+- `rhd mcp` acts for the profile of `rhd mcp --profile <NAME>`, followed through a rename;
+  started without one, each tool call is a usage error that says so, and once that profile is
+  removed each call is refused (exit 1 kind `other`) until the server is started again. The Claude Desktop extension asks for the profile.
+- Profiles come from cli-common: `profiles list|add|rename|remove|leftovers`
+  (`profile-list/v1`). `profiles add` takes a name only; `config set <NAME>.username` sets the
+  username. A profile added now keeps its sign-in in the vault under its storage name
+  (`<name>.<16 hex digits>`); a profile of 0.6 keeps its keychain items under its own name, also
+  after a rename.
+- A profile name of 0.6 with capitals is renamed to lower case on the first run, keeping its
+  sign-in, and the run says so; `config show` reports it without making it. Before the rename
+  the config is copied as it was to `config.json.before-0.7` beside it (`0600`), and the run
+  names the copy. A copy is never overwritten: a later rename of a 0.6 name no copy holds
+  (one added after the first rename) is kept in `config.json.before-0.7.1`, then `.2`, and so
+  on. A rename whose names a copy already holds makes none.
+
+### Affected callers
+
+These run `rhd` without `--profile` today, and 0.7.0 refuses them with exit 2. Update them
+first, then install rhd 0.7.0:
+
+1. **tax-cli**: install the first release with tax-cli PR 263, which passes `--profile` to
+   `rhd dividends list`, `interest list` and `net-worth`. Then name each entity's login:
+   `tax entities update <ID> --source-profile <NAME>`. An older tax-cli runs `rhd` with no
+   profile, and every Robinhood read of `tax pull` fails.
+2. **The robinhood-cli Claude Code plugin** (claude-plugins, `plugins/robinhood-cli`): its
+   `.mcp.json` must start the server as `rhd mcp --profile <NAME>`, and its README must drop
+   `rhd profiles use`. Its current `rhd mcp` with no profile starts, and then fails every tool
+   call with a usage error.
+
+### Rolling back to 0.6.0
+
+With only profiles of 0.6 whose names were lowercase already, install 0.6.0: the config 0.7.0
+writes is one 0.6.0 reads, and the keychain items were not moved. Pass `--profile` as before,
+or set `default_profile` again.
+
+A profile of 0.6 that 0.7.0 renamed (a name with capitals, now lowercase) keeps its keychain
+items under its old name, which 0.6.0 finds only under that name. Before 0.6.0 can use it, give
+it its old name back from the newest copy: `config.json.before-0.7` or, if there are numbered
+ones, the one with the highest number. Or put that copy back as `config.json`. A copy is the
+config as it was before that rename, so a change made under 0.7.0 since then is not in it.
+
+Adding a profile under 0.7.0 marks the config so that 0.6.0 refuses it, and keeps the file as it
+was beside it as `config.json.before-storage-names`. Remove such profiles first (`rhd profiles
+remove <NAME>`; 0.6.0 cannot read their vault entries), then put that file back as
+`config.json` and install 0.6.0.
+
+**Way back to 0.7.0**: install it. It reads the config of 0.6.0 as on the first upgrade.
+
 ## v0.6.0 — unreleased
 
 Moves to cli-common v0.57.0, and is the first release under AGPL-3.0-only; v0.5.1 and earlier

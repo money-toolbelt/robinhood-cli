@@ -11,12 +11,14 @@ rather than a public issue.
 `rhd` authenticates to Robinhood's **unofficial, community-documented** API on
 behalf of one household and reads their brokerage data. It supports several
 independent logins ("profiles"), so a leak affects more than one person's
-finances. The things worth protecting, stored in the OS keychain under
-service `piekstra.rhd` and, except for the `--http` bearer token, namespaced
-per profile:
+finances. The things worth protecting are kept per profile, under its storage
+name (shown below as `<profile>`), except for the `--http` bearer token. A
+profile from rhd 0.6 or earlier keeps them in the OS keychain under service
+`piekstra.rhd`; one added since 0.7.0 keeps them encrypted in the vault (see
+[The vault](#the-vault)):
 
 - **The account password** (`<profile>/password`). Read at point of use, never
-  logged, never placed on argv, never written to disk.
+  logged, never placed on argv, never written to disk unencrypted.
 - **The OAuth token bundle** (`<profile>/token`) — access token, refresh
   token, expiry. The access token is a bearer credential: anyone holding it
   can read the account until it expires. The refresh token is worse, because
@@ -83,9 +85,10 @@ selected profile's session already in the keychain, exactly as the commands
 do, refreshing it in place, and never signs in: a missing or lapsed session
 is an error asking the user to run `rhd auth login --browser --overwrite
 --profile <NAME>` in a terminal. No tool downloads a document or emits a download
-link. The Claude Desktop extension (`.mcpb`) takes no settings and so holds
-no credential of its own; on macOS its bundled binary needs the user's
-approval, once, to read the `piekstra.rhd` keychain item.
+link. The Claude Desktop extension (`.mcpb`) has one setting, the profile's
+name, passed as `rhd mcp --profile <NAME>`, and holds no credential of its own;
+on macOS its bundled binary needs the user's approval, once, to read the
+`piekstra.rhd` keychain item (for a profile added since 0.7.0, the vault's key).
 
 `rhd mcp --http --port <PORT>` serves the same tools over HTTP for the
 user's own Cloudflare Worker, which reaches it through the user's own
@@ -142,7 +145,7 @@ goes last, only once the rest is clear, so the retry can find the login. The bro
 profile is refused while a sign-in or a Chrome is using it, or when the path is a
 symlink or another user's; on its own that is exit 1.
 
-A logout that names a login with `--profile` or `RHD_PROFILE` runs every step even if
+A logout that names a login with `--profile` runs every step even if
 the config does not know that name and says so, because a failed first sign-in leaves
 a kept profile under a name the config never recorded. Reads of that name stay
 refused.
@@ -153,6 +156,32 @@ or delete `~/Library/Application Support/piekstra.rhd/browser-profile-*` (on Lin
 under `$XDG_DATA_HOME` or `~/.local/share`) by hand afterwards.
 
 On Windows, whose Credential Manager holds 2,560 bytes per credential, a longer value is stored across several credentials with the suffix `.pk-split-` and read back whole. After a downgrade, run `rhd auth logout --forget` again from a current build: an older build's logout leaves the parts.
+
+## The vault
+
+A profile added since 0.7.0 has a storage name `<name>.<16 hex digits>`, which a
+rename does not change, and keeps its password, token bundle, device token, parked
+login and password record as entries of the vault, not as keychain items:
+
+- **Where.** `~/.config/rhd/vault/`, a directory only its owner can open (`0700`),
+  one file per entry, each `0600`. A file is named by the SHA-256 of the entry's
+  name, so no profile or item name is on disk in the clear.
+- **Encryption.** Each entry is encrypted with XChaCha20-Poly1305 under one random
+  256-bit key, with the file name as authenticated data, so an entry copied over
+  another reads as an error, never as the other entry.
+- **The key** is the keychain item `vault-key` of service `piekstra.rhd`. Without it
+  the entries cannot be read; someone who copies the directory gets ciphertext only,
+  unless they also hold that keychain item. A new build asks for the keychain once,
+  for the key, however many profiles it holds.
+- **Removal.** `rhd auth logout --forget --profile <NAME>` and `rhd profiles remove
+  <NAME>` delete that profile's entries. `rhd profiles leftovers` lists entries under
+  storage names no profile of the config has, and removes them by that name.
+
+A profile of rhd 0.6 keeps its keychain items under its own name, also after a rename
+or the lowercase rename of a 0.6 name with capitals. That rename keeps the config as
+it was in `config.json.before-0.7` beside it, or `config.json.before-0.7.<n>` when an
+earlier copy does not hold the names, each `0600`: they hold the same non-secret
+settings (usernames, account numbers) as the config, and no credential.
 
 ## The kept browser profile
 

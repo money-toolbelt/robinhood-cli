@@ -13,15 +13,18 @@ mod capture;
 mod client;
 mod commands;
 mod config;
+mod creds;
 mod fixed;
 mod mcp;
 
 use std::path::PathBuf;
 
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use clap_complete::Shell;
 use pk_cli_auth::{LoginArgs, LogoutArgs, SetCredentialArgs};
 use pk_cli_browser::BrowserArgs;
+use pk_cli_config::profile::command::{run_without_adopt, ProfilesWithoutAdopt};
+use pk_cli_config::profile::{Pinned, ProfileArg};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::{output, CliError, CommonArgs, RangeArgs};
 use pk_cli_http::ApiArgs;
@@ -38,27 +41,12 @@ struct Cli {
     #[command(flatten)]
     common: CommonArgs,
 
-    /// Named login profile — which household member's Robinhood login to use.
-    ///
-    /// Distinct from --account, which picks a brokerage account *within* one
-    /// login. Optional when only one profile is configured.
-    #[arg(
-        short = 'p',
-        long,
-        global = true,
-        value_name = "NAME",
-        env = "RHD_PROFILE"
-    )]
-    profile: Option<String>,
+    #[command(flatten)]
+    profile: ProfileArg,
 
-    /// Brokerage account number to act on, within the selected profile.
-    #[arg(
-        short = 'a',
-        long,
-        global = true,
-        value_name = "ID",
-        env = "RHD_ACCOUNT"
-    )]
+    /// Brokerage account number to act on, within the login of --profile; else the
+    /// profile's `account` setting.
+    #[arg(short = 'a', long, global = true, value_name = "ID")]
     account: Option<String>,
 
     /// Override the config file location.
@@ -74,9 +62,10 @@ enum Command {
     /// Credential management and session status.
     #[command(subcommand)]
     Auth(AuthCmd),
-    /// Named login profiles — one per household Robinhood login.
+    /// The login profiles, one per household Robinhood login: list, add, rename,
+    /// remove, leftovers. `--profile` picks one for a command.
     #[command(subcommand)]
-    Profiles(ProfilesCmd),
+    Profiles(ProfilesWithoutAdopt),
     /// Non-secret settings.
     #[command(subcommand)]
     Config(ConfigCmd),
@@ -109,7 +98,7 @@ enum Command {
     /// household total covering every active brokerage account in the
     /// login. Scope: cash + equities only (options and crypto are not yet
     /// valued); the DTO declares this in its `covers` field. An explicit
-    /// -a/--account (or RHD_ACCOUNT) narrows it for this invocation;
+    /// -a/--account narrows it for this invocation;
     /// unlike other reads, a profile's persisted default account is
     /// deliberately ignored, so a configured default can never silently
     /// turn the household figure into one account's balance.
@@ -299,44 +288,6 @@ struct StatusArgs {
     verify: bool,
 }
 
-#[derive(Subcommand, Debug)]
-enum ProfilesCmd {
-    /// List configured login profiles (login-profile-list/v1).
-    #[command(visible_alias = "ls")]
-    List {
-        /// Also report whether each profile has stored credentials.
-        ///
-        /// Opt-in: it reads two keychain entries per profile, which on macOS
-        /// can raise a permission dialog for each.
-        #[arg(long)]
-        check: bool,
-    },
-    /// Add a login profile.
-    Add {
-        /// Profile name, e.g. `primary` or `spouse`.
-        name: String,
-        /// Robinhood username (an email address) for this login.
-        #[arg(long, value_name = "EMAIL")]
-        username: Option<String>,
-        /// Default brokerage account number within this login.
-        #[arg(long, value_name = "ID")]
-        account: Option<String>,
-    },
-    /// Remove a login profile, its credentials and its kept browser profile.
-    ///
-    /// Every step is attempted even after one fails; then this says what is cleared
-    /// and what remains, and exits with the first failure's code. The config entry
-    /// goes last, only once the rest is clear, so a retry finds it.
-    Remove {
-        name: String,
-        /// Remove without confirmation.
-        #[arg(long)]
-        force: bool,
-    },
-    /// Make a profile the default for later commands.
-    Use { name: String },
-}
-
 /// `auth retry`'s flags: the shared ones, and where a code goes, as `auth login` has.
 #[derive(clap::Args, Debug)]
 struct RetryCmdArgs {
@@ -353,7 +304,7 @@ enum ConfigCmd {
     Path,
     /// Show the effective configuration.
     Show,
-    /// Set a config key (`default_profile`, or `<profile>.username`/`.account`).
+    /// Set a config key (`<profile>.username` or `<profile>.account`).
     Set { key: String, value: String },
     /// Remove a config key.
     Unset { key: String },
@@ -539,19 +490,55 @@ enum DocumentsCmd {
     },
 }
 
+/// `profiles remove`'s help: cli-common's says what it removes in general; this says
+/// what rhd's removal does (`commands::profiles::drop_profile`).
+const PROFILES_REMOVE_ABOUT: &str =
+    "Remove a login profile, its credentials and its kept browser profile. Asks first";
+const PROFILES_REMOVE_LONG: &str = "\
+Remove a login profile, its credentials and its kept browser profile. Asks first.
+
+Every step is attempted even after one fails; then this says what is cleared and what \
+remains, and exits with the first failure's code. The config entry goes last, only once \
+the rest is clear, so a retry finds it.";
+
+/// The clap tree, with rhd's own help on the profile commands cli-common declares.
+fn cli_command() -> clap::Command {
+    Cli::command().mut_subcommand("profiles", |p| {
+        p.mut_subcommand("remove", |r| {
+            r.about(PROFILES_REMOVE_ABOUT)
+                .long_about(PROFILES_REMOVE_LONG)
+        })
+    })
+}
+
 fn main() {
-    let cli = Cli::parse();
+    let cli = Cli::from_arg_matches(&cli_command().get_matches())
+        .unwrap_or_else(|e| e.format(&mut cli_command()).exit());
     if let Err(e) = run(&cli) {
         std::process::exit(output::fail(&e, cli.common.json));
     }
 }
 
 fn run(cli: &Cli) -> Result<(), CliError> {
+    // Commands that act on no profile take none.
+    let free = match &cli.command {
+        Command::Completions { .. } => Some("completions"),
+        Command::Info => Some("info"),
+        Command::SelfUpdate(_) => Some("self-update"),
+        Command::Profiles(_) => Some("profiles"),
+        Command::Config(_) => Some("config"),
+        _ => None,
+    };
+    if let (Some(_), Some(command)) = (&cli.profile.profile, free) {
+        return Err(CliError::Usage(format!(
+            "`{BIN} {command}` acts on no profile, so it takes no --profile"
+        )));
+    }
     // Commands that need neither config, keychain, nor network are answered
     // first, so `--help`, `completions`, and `info` can never prompt or hang.
     match &cli.command {
         Command::Completions { shell } => {
-            clap_complete::generate(*shell, &mut Cli::command(), BIN, &mut std::io::stdout());
+            clap_complete::generate(*shell, &mut cli_command(), BIN, &mut std::io::stdout());
             return Ok(());
         }
         Command::Info => return commands::misc::info(cli.common.json),
@@ -588,13 +575,56 @@ fn run(cli: &Cli) -> Result<(), CliError> {
     validate(&cli.command)?;
     if all_accounts(&cli.command) && cli.account.is_some() {
         return Err(CliError::Usage(
-            "--all-accounts reads every account; it cannot be combined with -a/--account \
-             (or RHD_ACCOUNT)"
-                .into(),
+            "--all-accounts reads every account; it cannot be combined with -a/--account".into(),
         ));
     }
 
     let store = ConfigStore::new(BIN).with_override(cli.config.clone());
+    // A 0.6 profile whose name cli-common does not take would leave the config
+    // unreadable: it is renamed first, its sign-in kept, and said, also with --quiet,
+    // since every caller must then pass the new name. `config path|show` only read.
+    match &cli.command {
+        Command::Config(ConfigCmd::Path | ConfigCmd::Show) => {
+            for (old, new) in config::old_names(&store)? {
+                eprintln!(
+                    "login profile `{old}` is renamed `{new}` by the next command that uses the \
+                     config: rhd takes lowercase names only; its sign-in stays"
+                );
+            }
+        }
+        _ => {
+            let renamed = config::rename_old_names(&store)?;
+            if let Some(copy) = &renamed.copy {
+                eprintln!(
+                    "the config as it was before this rename is kept in {}: rhd 0.6.0 needs it \
+                     to use a renamed profile",
+                    copy.display()
+                );
+            }
+            for (old, new) in renamed.names {
+                eprintln!(
+                    "login profile `{old}` is now `{new}`: rhd takes lowercase names only; its \
+                     sign-in stays"
+                );
+            }
+        }
+    }
+    match &cli.command {
+        Command::Config(ConfigCmd::Path) => {
+            println!("{}", store.path()?.display());
+            return Ok(());
+        }
+        // With a 0.6 name in it the file does not read as profiles yet: shown as it is.
+        Command::Config(ConfigCmd::Show) if !config::old_names(&store)?.is_empty() => {
+            let raw: serde_json::Value = store.load()?;
+            match cli.common.json {
+                true => output::json(&raw),
+                false => output::render(&raw),
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
     if let Command::Auth(AuthCmd::Logout(args)) = &cli.command {
         return auth_logout(cli, &store, args);
     }
@@ -605,21 +635,41 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Profiles(cmd) => profiles_cmd(cli, cmd, &store, cfg),
         Command::Auth(cmd) => auth_cmd(cli, cmd, &store, cfg),
         Command::Mcp(args) => {
-            // The tools take an `account` argument, so -a/RHD_ACCOUNT is not
-            // passed on. A profile that cannot be chosen fails each call
-            // rather than the server's start.
-            let profile = cfg.require_profile(cli.profile.as_deref());
-            let name = profile.as_deref().unwrap_or_default().to_string();
-            let ctx = commands::Ctx::new(cli.common.clone(), cfg, name, None)?;
+            // The tools take an `account` argument, so -a is not passed on. A
+            // profile that cannot be chosen fails each call rather than the
+            // server's start. The profile is the one `--profile` named at the start,
+            // followed through a rename, and refused once removed (`Pinned`).
+            let given = cli.profile.profile.clone().unwrap_or_default();
+            let pinned =
+                Pinned::at_start(cli.profile.profile.as_deref(), || Ok(cfg.profiles.clone()));
+            let ctx = commands::Ctx::new(cli.common.clone(), cfg, given.clone(), None)?;
+            let flag = cli.profile.clone();
+            let store = ConfigStore::new(BIN).with_override(cli.config.clone());
+            let ask = move || -> Result<String, CliError> {
+                let cfg: Config = store.load()?;
+                let stored = pinned.now(&cfg.profiles, BIN).map_err(|e| {
+                    // The same refusal, without a `profiles adopt` rhd does not have.
+                    match (
+                        e.exit_code(),
+                        flag.require_without_adopt(&cfg.profiles, BIN),
+                    ) {
+                        (2, Err(plain)) => plain,
+                        _ => e,
+                    }
+                })?;
+                // The items stay under the name the server started with.
+                config::set_storage(&given, stored.storage().as_str());
+                Ok(stored.name().as_str().to_string())
+            };
             pk_cli_mcp::run(
                 args,
-                mcp::RobinhoodTools::new(mcp::LiveSource::new(ctx), profile),
+                mcp::RobinhoodTools::pinned(mcp::LiveSource::new(ctx), ask),
             )
         }
         _ => {
             // Everything below reads the provider, so it needs a resolved
             // profile and a session.
-            let profile = cfg.require_profile(cli.profile.as_deref())?;
+            let profile = resolve(cli, &cfg)?;
             let ctx = commands::Ctx::new(cli.common.clone(), cfg, profile, cli.account.clone())?;
             match &cli.command {
                 Command::Accounts(AccountsCmd::List) => commands::accounts::list(&ctx),
@@ -792,12 +842,22 @@ fn validate(command: &Command) -> Result<(), CliError> {
 /// know may stop ([`commands::auth::logout_target`]).
 fn auth_logout(cli: &Cli, store: &ConfigStore, args: &LogoutArgs) -> Result<(), CliError> {
     let cfg: Result<Config, CliError> = store.load();
-    let profile = commands::auth::logout_target(&cfg, cli.profile.as_deref())?;
+    let profile = commands::auth::logout_target(&cfg, cli.profile.profile.as_deref())?;
     commands::auth::logout(&cli.common, store, cfg, &profile, args.forget)
 }
 
+/// The profile of `--profile`, which must be given and configured: the first thing of
+/// every command that reads an account, before the keychain. Its items are found under
+/// its storage name from here on.
+fn resolve(cli: &Cli, cfg: &Config) -> Result<String, CliError> {
+    let name = cli.profile.require_without_adopt(&cfg.profiles, BIN)?;
+    let stored = cfg.profiles.stored(&name)?;
+    config::set_storage(name.as_str(), stored.storage().as_str());
+    Ok(name.as_str().to_string())
+}
+
 fn auth_cmd(cli: &Cli, cmd: &AuthCmd, store: &ConfigStore, cfg: Config) -> Result<(), CliError> {
-    let profile = cfg.require_profile(cli.profile.as_deref())?;
+    let profile = resolve(cli, &cfg)?;
     match cmd {
         AuthCmd::Login(args) if args.browser.browser => commands::auth::browser_login(
             &cli.common,
@@ -847,29 +907,11 @@ fn auth_cmd(cli: &Cli, cmd: &AuthCmd, store: &ConfigStore, cfg: Config) -> Resul
 
 fn profiles_cmd(
     cli: &Cli,
-    cmd: &ProfilesCmd,
+    cmd: &ProfilesWithoutAdopt,
     store: &ConfigStore,
-    cfg: Config,
+    _cfg: Config,
 ) -> Result<(), CliError> {
-    match cmd {
-        ProfilesCmd::List { check } => commands::profiles::list(&cli.common, &cfg, *check),
-        ProfilesCmd::Add {
-            name,
-            username,
-            account,
-        } => commands::profiles::add(
-            &cli.common,
-            store,
-            cfg,
-            name,
-            username.as_deref(),
-            account.as_deref(),
-        ),
-        ProfilesCmd::Remove { name, force } => {
-            commands::profiles::remove(&cli.common, store, cfg, name, *force)
-        }
-        ProfilesCmd::Use { name } => commands::profiles::use_profile(&cli.common, store, cfg, name),
-    }
+    run_without_adopt(cmd, &commands::profiles::Host { store }, &cli.common)
 }
 
 fn config_cmd(
@@ -915,6 +957,6 @@ mod tests {
     /// tree is built, so build it.
     #[test]
     fn command_tree_is_valid() {
-        Cli::command().debug_assert();
+        cli_command().debug_assert();
     }
 }

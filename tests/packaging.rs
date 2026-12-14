@@ -62,20 +62,26 @@ fn the_manifest_lists_exactly_the_served_tools() {
     assert_eq!(listed, served);
 }
 
-/// A browser session cannot be typed into a settings form, so the extension
-/// asks for nothing and passes nothing: the binary reads the session
-/// `rhd auth login --browser` stored in the OS keychain.
+/// A browser session cannot be typed into a settings form, so the extension asks for
+/// the profile alone and passes no credential: the binary reads the session `rhd
+/// --profile <NAME> auth login --browser` stored in the OS keychain.
 #[test]
-fn every_platform_runs_mcp_with_no_credential_in_its_config() {
+fn every_platform_runs_mcp_for_the_configured_profile_with_no_credential() {
     let m = manifest();
-    assert!(m.get("user_config").is_none(), "no settings to fill in");
+    let settings = m["user_config"].as_object().expect("user_config");
+    assert_eq!(settings.keys().collect::<Vec<_>>(), ["profile"]);
+    assert_eq!(settings["profile"]["required"], true);
     let config = &m["server"]["mcp_config"];
     let mut configs = vec![config.clone()];
     for os in ["win32", "linux"] {
         configs.push(config["platform_overrides"][os].clone());
     }
     for c in &configs {
-        assert_eq!(c["args"], json!(["mcp"]), "{c}");
+        assert_eq!(
+            c["args"],
+            json!(["mcp", "--profile", "${user_config.profile}"]),
+            "{c}"
+        );
         assert!(
             c["command"]
                 .as_str()
@@ -86,5 +92,18 @@ fn every_platform_runs_mcp_with_no_credential_in_its_config() {
         assert!(c.get("env").is_none(), "{c}");
     }
     let text = m["long_description"].as_str().unwrap();
-    assert!(text.contains("rhd auth login --browser"), "{text}");
+    assert!(
+        text.contains("rhd --profile <NAME> auth login --browser"),
+        "{text}"
+    );
+    assert!(text.contains("rhd profiles add <NAME>"), "{text}");
+    // The profile is the extension's setting, passed as `--profile`: there is no default
+    // one to fall back on, and `profiles use` is gone.
+    assert!(
+        text.contains("passes it to rhd as `--profile <NAME>`"),
+        "{text}"
+    );
+    assert!(text.contains("no default profile"), "{text}");
+    assert!(!text.contains("default one"), "{text}");
+    assert!(!text.contains("profiles use"), "{text}");
 }

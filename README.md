@@ -36,23 +36,44 @@ Robinhood stacks two, and `rhd` keeps them separate:
 
 | Concept | Flag | What it selects |
 | --- | --- | --- |
-| **Profile** | `-p/--profile <NAME>` (`$RHD_PROFILE`) | Which *login* — one per household member, each with its own password, device token, and session |
-| **Account** | `-a/--account <ID>` (`$RHD_ACCOUNT`) | Which *brokerage account inside that login* — individual, joint, IRA, … |
+| **Profile** | `--profile <NAME>` | Which *login* — one per household member, each with its own password, device token, and session |
+| **Account** | `-a/--account <ID>` | Which *brokerage account inside that login* — individual, joint, IRA, … |
 
 ```console
-$ rhd -p spouse -a 1234567890 positions list
+$ rhd --profile spouse -a 1234567890 positions list
 ```
 
-With one profile configured you never have to type `--profile`. With two or
-more and no default set, `rhd` refuses to guess and names the choices — it
-will not silently read the wrong person's portfolio.
+Every command that reads an account names its profile with `--profile <NAME>`.
+There is no default profile, a lone profile is never picked, and no variable names
+one: without it the command exits 2 and lists the profiles there are. `profiles …`,
+`config …`, `info`, `completions` and `self-update` take none.
+
+The brokerage account is `-a/--account`, else the profile's `account` setting, which a
+person sets (`rhd config set <NAME>.account <ID>`, or a login with one account records
+it); no variable chooses one.
+
+### Upgrading from 0.6
+
+- The profiles in your config stay as they are, with their sign-ins: each keeps its
+  keychain items under its own name, also after `rhd profiles rename`.
+- A name with capitals is renamed to lower case on the first run (`Spouse` becomes
+  `spouse`), keeping its sign-in; the run says so. Pass the new name from then on.
+- A `default_profile` in the config changes nothing and goes at the next write;
+  `$RHD_PROFILE` and `$RHD_ACCOUNT` are no longer read, and `-p` is gone: name the
+  login with `--profile`.
+- `rhd profiles use` is gone. `profiles add` adds a name only: set its username and
+  account with `config set <NAME>.username|account`.
+- A profile added from now on keeps its sign-in in the vault, under its storage name
+  (`<name>.<16 hex digits>`).
 
 ## Getting started
 
 ```console
 # 1. Name the logins (no secrets here — this is just config).
-$ rhd profiles add primary --username you@example.com
-$ rhd profiles add spouse  --username partner@example.com
+$ rhd profiles add primary
+$ rhd config set primary.username you@example.com
+$ rhd profiles add spouse
+$ rhd config set spouse.username partner@example.com
 
 # 2. Sign in through a Chrome window (see "Signing in" below).
 $ rhd auth login --browser --profile primary
@@ -129,8 +150,7 @@ failure's code. While a sign-in or a Chrome window is using the profile, they cl
 the session, exit 1 and say what remains; close the window and run the command again.
 `rhd auth logout --profile <NAME>` runs every step but the config entry even when the
 config file cannot be parsed or does not know that name, so what a failed first sign-in
-left can be removed. With a file it cannot parse and no `--profile` or `RHD_PROFILE`,
-it asks which login, since the name is in that file.
+left can be removed. Without `--profile` it names nothing and stops.
 
 A login whose name a Chrome profile cannot carry (anything but 1 to 64 ASCII
 letters, digits, `-` or `_`, which `rhd profiles add` already refuses) cannot keep
@@ -238,7 +258,7 @@ reach the phone.
 
 ```
 rhd auth login [--browser|--session-stdin]|status|retry|logout|set-credential
-rhd profiles list|add|remove|use          # the household's logins
+rhd profiles list|add|rename|remove|leftovers   # the household's logins
 rhd config path|show|set|unset
 rhd accounts list|get [ID]
 rhd positions list [--all] [--all-accounts]
@@ -357,8 +377,9 @@ Claude below then use that session from the OS keychain (service
 `piekstra.rhd`), and refresh it in place as the commands do. If the session
 is missing or has lapsed, the tools say so and ask you to run
 `rhd auth login --browser --overwrite --profile <NAME>` in a terminal; they never sign in
-by themselves. With several login profiles the server uses the default one
-(`rhd profiles use <NAME>`), or the one named by `rhd mcp --profile <NAME>`.
+by themselves. The server acts for the login of `rhd mcp --profile <NAME>`, also after
+`rhd profiles rename`; started without one, each call says to name it, and once that
+profile is removed each call says to start the server again.
 
 **Claude Code.** Add the `robinhood-cli` plugin from the
 [piekstra plugin marketplace](https://github.com/piekstra/claude-plugins):
@@ -371,13 +392,13 @@ $ claude plugin install robinhood-cli@piekstra-plugins
 or register the server yourself:
 
 ```console
-$ claude mcp add robinhood -- rhd mcp
+$ claude mcp add robinhood -- rhd mcp --profile primary
 ```
 
 **Claude Desktop.** Download `rhd-<version>.mcpb` from the
 [latest release](https://github.com/money-toolbelt/robinhood-cli/releases/latest)
-and open it. It asks for nothing: the bundled `rhd` reads the session your
-installed `rhd` stored, for the default profile. On macOS the bundled binary
+and open it. It asks for the profile and nothing else: the bundled `rhd` reads the
+session your installed `rhd` stored for it. On macOS the bundled binary
 is a different program to the keychain, so its first call raises a keychain
 prompt for the `piekstra.rhd` item; choose **Always Allow**, or every call
 will ask again.

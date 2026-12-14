@@ -1,8 +1,9 @@
 //! `rhd mcp --http` end to end: the real binary on 127.0.0.1, driven with raw
 //! HTTP the way the deploy-your-own connector's Worker reaches it through a
 //! tunnel. Keychain-free: the bearer token comes from `RHD_MCP_TOKEN`, and
-//! the scratch config holds two profiles and selects neither, so the one
-//! call made fails on choosing a profile before any keychain read. The rules
+//! the server starts with no `--profile` beside a scratch config of two
+//! profiles, so the one call made fails on naming a profile before any
+//! keychain read. The rules
 //! the server enforces are cli-common's, tested there; this holds rhd to
 //! them.
 
@@ -21,8 +22,7 @@ const TOOLS: [&str; 3] = [
     "robinhood_documents",
 ];
 
-/// A config of one test's own, removed with it: two profiles, neither
-/// selected.
+/// A config of one test's own, removed with it: two profiles.
 struct Scratch(tempfile::TempDir);
 
 impl Scratch {

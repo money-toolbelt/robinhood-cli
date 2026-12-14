@@ -19,7 +19,7 @@ mod mcp;
 
 use std::path::PathBuf;
 
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use clap_complete::Shell;
 use pk_cli_auth::{LoginArgs, LogoutArgs, SetCredentialArgs};
 use pk_cli_browser::BrowserArgs;
@@ -490,8 +490,30 @@ enum DocumentsCmd {
     },
 }
 
+/// `profiles remove`'s help: cli-common's says what it removes in general; this says
+/// what rhd's removal does (`commands::profiles::drop_profile`).
+const PROFILES_REMOVE_ABOUT: &str =
+    "Remove a login profile, its credentials and its kept browser profile. Asks first";
+const PROFILES_REMOVE_LONG: &str = "\
+Remove a login profile, its credentials and its kept browser profile. Asks first.
+
+Every step is attempted even after one fails; then this says what is cleared and what \
+remains, and exits with the first failure's code. The config entry goes last, only once \
+the rest is clear, so a retry finds it.";
+
+/// The clap tree, with rhd's own help on the profile commands cli-common declares.
+fn cli_command() -> clap::Command {
+    Cli::command().mut_subcommand("profiles", |p| {
+        p.mut_subcommand("remove", |r| {
+            r.about(PROFILES_REMOVE_ABOUT)
+                .long_about(PROFILES_REMOVE_LONG)
+        })
+    })
+}
+
 fn main() {
-    let cli = Cli::parse();
+    let cli = Cli::from_arg_matches(&cli_command().get_matches())
+        .unwrap_or_else(|e| e.format(&mut cli_command()).exit());
     if let Err(e) = run(&cli) {
         std::process::exit(output::fail(&e, cli.common.json));
     }
@@ -516,7 +538,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
     // first, so `--help`, `completions`, and `info` can never prompt or hang.
     match &cli.command {
         Command::Completions { shell } => {
-            clap_complete::generate(*shell, &mut Cli::command(), BIN, &mut std::io::stdout());
+            clap_complete::generate(*shell, &mut cli_command(), BIN, &mut std::io::stdout());
             return Ok(());
         }
         Command::Info => return commands::misc::info(cli.common.json),
@@ -927,6 +949,6 @@ mod tests {
     /// tree is built, so build it.
     #[test]
     fn command_tree_is_valid() {
-        Cli::command().debug_assert();
+        cli_command().debug_assert();
     }
 }

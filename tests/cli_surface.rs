@@ -293,13 +293,26 @@ fn the_help_says_what_happens_to_the_kept_profile() {
         .stdout(contains("kept browser profile"))
         .stdout(contains("first failure's code"))
         .stdout(contains("already cleared"));
+    rhd()
+        .args(["profiles", "remove", "--help"])
+        .assert()
+        .success()
+        .stdout(contains("kept browser"))
+        .stdout(contains("first failure's code"));
     // The command lists show the summary, on one line; the detail is above.
-    {
-        let (group, command, summary) = (
+    for (group, command, summary) in [
+        (
             "auth",
             "logout",
             "Clear the session and remove the kept browser profile",
-        );
+        ),
+        (
+            "profiles",
+            "remove",
+            "Remove a login profile, its credentials and its kept browser profile. Asks \
+             first [alias: rm]",
+        ),
+    ] {
         let out = rhd().args([group, "--help"]).assert().success();
         let text = String::from_utf8_lossy(&out.get_output().stdout).to_string();
         let row = text

@@ -20,12 +20,34 @@ default profile, a lone profile is never picked, and no variable names one.
   (`<name>.<16 hex digits>`); a profile of 0.6 keeps its keychain items under its own name, also
   after a rename.
 - A profile name of 0.6 with capitals is renamed to lower case on the first run, keeping its
-  sign-in, and the run says so; `config show` reports it without making it.
+  sign-in, and the run says so; `config show` reports it without making it. That first rename
+  keeps the config as it was beside it as `config.json.before-0.7` (`0600`), written once and
+  never overwritten.
+
+### Affected callers
+
+These run `rhd` without `--profile` today, and 0.7.0 refuses them with exit 2. Update them
+first, then install rhd 0.7.0:
+
+1. **tax-cli**: install the first release with tax-cli PR 263, which passes `--profile` to
+   `rhd dividends list`, `interest list` and `net-worth`. Then name each entity's login:
+   `tax entities update <ID> --source-profile <NAME>`. An older tax-cli runs `rhd` with no
+   profile, and every Robinhood read of `tax pull` fails.
+2. **The robinhood-cli Claude Code plugin** (claude-plugins, `plugins/robinhood-cli`): its
+   `.mcp.json` must start the server as `rhd mcp --profile <NAME>`, and its README must drop
+   `rhd profiles use`. Its current `rhd mcp` with no profile starts, and then fails every tool
+   call with a usage error.
 
 ### Rolling back to 0.6.0
 
-With only profiles of 0.6, install 0.6.0: the config 0.7.0 writes is one 0.6.0 reads, and the
-keychain items were not moved. Pass `--profile` as before, or set `default_profile` again.
+With only profiles of 0.6 whose names were lowercase already, install 0.6.0: the config 0.7.0
+writes is one 0.6.0 reads, and the keychain items were not moved. Pass `--profile` as before,
+or set `default_profile` again.
+
+A profile of 0.6 that 0.7.0 renamed (a name with capitals, now lowercase) keeps its keychain
+items under its old name, which 0.6.0 finds only under that name. Before 0.6.0 can use it, give
+it its old name back from `config.json.before-0.7`, or put that copy back as `config.json`. The
+copy is the config as it was before the rename, so a change made under 0.7.0 is not in it.
 
 Adding a profile under 0.7.0 marks the config so that 0.6.0 refuses it, and keeps the file as it
 was beside it as `config.json.before-storage-names`. Remove such profiles first (`rhd profiles

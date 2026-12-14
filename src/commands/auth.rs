@@ -1738,10 +1738,17 @@ fn resolve_username(
             return Ok(u.trim().to_string());
         }
     }
-    Err(CliError::Usage(format!(
-        "no username for profile `{profile}` — pass `--username <EMAIL>` or set it with \
-         `rhd profiles add {profile} --username <EMAIL>`"
-    )))
+    Err(CliError::Usage(no_username(profile)))
+}
+
+/// The remedy when no username is known: the flag, or the profile's setting. `profiles
+/// add` takes a name only, so the setting is `config set`'s.
+fn no_username(profile: &str) -> String {
+    format!(
+        "no username for profile `{profile}` — pass `--username <EMAIL>`, or add the profile \
+         with `rhd profiles add {profile}` if it is not listed and then set its username with \
+         `rhd config set {profile}.username <EMAIL>`"
+    )
 }
 
 /// Get the password, storing it when it arrives from an explicit source so a

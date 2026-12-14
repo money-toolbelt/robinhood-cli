@@ -123,19 +123,21 @@ fn the_server_follows_its_profile_through_a_rename_and_stops_at_its_removal() {
 
     let home = Home::new(r#"{"profiles":{"p":{}}}"#);
     let dir = home.0.path();
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_rhd"))
-        .env("HOME", dir)
-        .env("XDG_CONFIG_HOME", dir.join(".config"))
-        .env("RHD_TEST_KEYS", "1")
-        .args(["--config", home.app().join("config.json").to_str().unwrap()])
-        .args(["--profile", "p", "mcp"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut child = Killed(
+        std::process::Command::new(env!("CARGO_BIN_EXE_rhd"))
+            .env("HOME", dir)
+            .env("XDG_CONFIG_HOME", dir.join(".config"))
+            .env("RHD_TEST_KEYS", "1")
+            .args(["--config", home.app().join("config.json").to_str().unwrap()])
+            .args(["--profile", "p", "mcp"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut stdin = child.0.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.0.stdout.take().unwrap()).lines();
     let mut ask = |id: u64, method: &str, params: serde_json::Value| -> serde_json::Value {
         let msg =
             serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
@@ -182,6 +184,86 @@ fn the_server_follows_its_profile_through_a_rename_and_stops_at_its_removal() {
         removed.contains("was removed after this server started"),
         "{removed}"
     );
-    let _ = child.kill();
-    let _ = child.wait();
+}
+
+/// A child process killed and reaped when this goes out of scope, on every path out of
+/// a test, a failed assertion's included.
+struct Killed(std::process::Child);
+
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A password login with no username known names both ways to give one: the flag, or
+/// the profile's setting through `config set`, since `profiles add` takes a name only.
+/// It stops before any item is read or the network reached.
+#[test]
+fn a_login_without_a_username_says_how_to_set_one() {
+    let home = Home::new(r#"{"profiles":{"home":{}}}"#);
+    let out = home
+        .rhd(
+            &["--profile", "home", "auth", "login", "--non-interactive"],
+            "",
+        )
+        .code(2);
+    let err = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(err.contains("--username <EMAIL>"), "{err}");
+    assert!(err.contains("rhd profiles add home"), "{err}");
+    assert!(
+        err.contains("rhd config set home.username <EMAIL>"),
+        "{err}"
+    );
+    assert!(!err.contains("add home --username"), "{err}");
+    assert!(!home.keys().exists(), "nothing was stored");
+    home.rhd(
+        &["config", "set", "home.username", "owner1@example.com"],
+        "",
+    )
+    .success();
+    home.rhd(&["config", "show", "--json"], "")
+        .success()
+        .stdout(predicates::str::contains("owner1@example.com"));
+}
+
+/// The first run that renames a 0.6 name keeps the config as it was in
+/// `config.json.before-0.7`, byte for byte and owner-only, for a rollback to 0.6.0. A later
+/// rename keeps that first copy, and a run that renames nothing makes none.
+#[test]
+fn a_rename_of_an_old_name_keeps_the_config_as_it_was_once() {
+    let plain = Home::new(r#"{"profiles":{"home":{}}}"#);
+    plain.rhd(&["profiles", "list", "--json"], "").success();
+    assert!(!plain.app().join("config.json.before-0.7").exists());
+
+    let first = "{\"profiles\":{\"Home\":{\"username\":\"owner1@example.com\"}}}\n";
+    let home = Home::new(first);
+    let copy = home.app().join("config.json.before-0.7");
+    home.rhd(&["profiles", "list", "--json"], "")
+        .success()
+        .stderr(predicates::str::contains("`Home` is now `home`"));
+    assert_eq!(std::fs::read(&copy).unwrap(), first.as_bytes());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&copy).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+    }
+    let now = std::fs::read_to_string(home.app().join("config.json")).unwrap();
+    assert!(now.contains("\"home\""), "{now}");
+
+    // A second run renames another old name; the copy stays the first one.
+    std::fs::write(
+        home.app().join("config.json"),
+        r#"{"profiles":{"Work":{}}}"#,
+    )
+    .unwrap();
+    home.rhd(&["profiles", "list", "--json"], "")
+        .success()
+        .stderr(predicates::str::contains("`Work` is now `work`"));
+    assert_eq!(std::fs::read(&copy).unwrap(), first.as_bytes());
+    // And one with nothing to rename leaves it too.
+    home.rhd(&["profiles", "list", "--json"], "").success();
+    assert_eq!(std::fs::read(&copy).unwrap(), first.as_bytes());
 }

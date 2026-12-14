@@ -9,7 +9,7 @@
 //! 1. **Profiles** — separate *logins*. A household has several Robinhood
 //!    accounts belonging to different people; each is its own username,
 //!    password, device token, and OAuth session. Selected with
-//!    `-p/--profile <NAME>`, which every command that reads an account requires:
+//!    `--profile <NAME>`, which every command that reads an account requires:
 //!    no default, no variable, and a lone profile is never picked.
 //! 2. **Accounts** — the brokerage accounts *inside* one login. A single
 //!    Robinhood login can hold an individual account, a joint account, an IRA,
@@ -17,8 +17,8 @@
 //!    standard `-a/--account <ID>`, else the profile's `account` setting, which a
 //!    person sets (`rhd profiles` and `config`); no variable chooses one.
 //!
-//! So `rhd -p spouse -a 1234567890 positions list` means "the login named
-//! `spouse`, and within it the brokerage account ending 7890".
+//! So `rhd --profile home -a 1234567890 positions list` means "the login named
+//! `home`, and within it the brokerage account ending 7890".
 //!
 //! # Naming collision, deliberately accepted
 //!
@@ -214,10 +214,18 @@ impl Config {
     }
 }
 
+/// Beside the config, the file a rename of an old name keeps it in as it was
+/// ([`rename_old_names`]): what rhd 0.6.0 needs back to use a renamed profile.
+pub const BEFORE_RENAME: &str = "before-0.7";
+
 /// rhd 0.6 took profile names cli-common does not (capitals). A config with one would
 /// not read at all, so each is renamed, in one locked write, to its name in lower case,
 /// keeping its storage name: its keychain items and browser profile stay where they
 /// are. Returns `(old, new)` for each. A name whose new form is taken is an error.
+///
+/// Before the first such write the file is copied, byte for byte, to
+/// `config.json.before-0.7` beside it ([`keep_before_rename`]), which nothing
+/// overwrites: rhd 0.6.0 reads a renamed profile's items under its old name only.
 pub fn rename_old_names(store: &ConfigStore) -> Result<Vec<(String, String)>, CliError> {
     if old_names(store)?.is_empty() {
         return Ok(Vec::new());
@@ -229,6 +237,12 @@ pub fn rename_old_names(store: &ConfigStore) -> Result<Vec<(String, String)>, Cl
         let Some(map) = v.get_mut("profiles").and_then(Value::as_object_mut) else {
             return Ok(());
         };
+        let renames = map
+            .keys()
+            .any(|k| k != NEWER_KEY && ProfileName::parse(k).is_err());
+        if renames {
+            keep_before_rename(&path)?;
+        }
         let names: Vec<String> = map.keys().cloned().collect();
         for old in names {
             if old == NEWER_KEY || ProfileName::parse(&old).is_ok() {
@@ -256,6 +270,31 @@ pub fn rename_old_names(store: &ConfigStore) -> Result<Vec<(String, String)>, Cl
         Ok(())
     })?;
     Ok(renamed)
+}
+
+/// Copy the config at `path` (read through a link), as it is now, to
+/// `<path>.before-0.7`, owner-only, unless that file exists: the first copy is the one a
+/// rollback needs, so it is never replaced. Runs under the config's lock, so the bytes are those the rename reads. A
+/// copy that cannot be made stops the rename, which then writes nothing.
+fn keep_before_rename(path: &std::path::Path) -> Result<(), CliError> {
+    // Beside the config's own path, as cli-common keeps `config.json.before-storage-names`.
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{BEFORE_RENAME}"));
+    let copy = path.with_file_name(name);
+    let failed = |e: std::io::Error| {
+        CliError::Other(format!(
+            "keeping {} before renaming its old profile names, in {}: {e}; nothing was renamed",
+            path.display(),
+            copy.display()
+        ))
+    };
+    let bytes = std::fs::read(path).map_err(failed)?;
+    match pk_cli_core::private_file::write(&copy, &bytes, pk_cli_core::private_file::Replace::Never)
+    {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(failed(e)),
+    }
 }
 
 /// What [`rename_old_names`] would rename, without writing.

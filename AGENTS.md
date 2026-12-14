@@ -133,8 +133,8 @@ logout's or `profiles remove`'s delete runs with or without it
 The tools never sign in: an auth error asks the user to run
 `rhd auth login --browser --overwrite --profile <NAME>` in a terminal, to wait first
 after a block at the edge, or, after an HTML 200, to sign in only if the session was
-logged out or revoked elsewhere. A profile that cannot be chosen (several, no default) fails
-each call, not the server.
+logged out or revoked elsewhere. A server started without `--profile`, or whose profile
+was removed after it started, fails each call, not its start.
 
 - Tests: `src/mcp/tests.rs` runs every tool in process over the fixtures
   through a fixture `Source` and cli-common's conformance helper;
@@ -150,9 +150,9 @@ each call, not the server.
 - `rhd mcp --http --port <PORT>` (pk-cli-mcp's `http` feature) serves the
   same tools on 127.0.0.1 behind a bearer token for the deploy-your-own
   connector's home module (`HOME_ROBINHOOD`); `tests/mcp_http.rs` drives it
-  with the token in `RHD_MCP_TOKEN` and a scratch config with two profiles
-  and none selected, so its tool call stops on choosing a profile and it
-  reads no keychain. It outlives `self-update`, whose note
+  with the token in `RHD_MCP_TOKEN` and a scratch config with two profiles,
+  started without `--profile`, so its tool call stops on naming a profile and
+  it reads no keychain. It outlives `self-update`, whose note
   (`pk_cli_mcp::restart_note`) tells the owner to restart it; its start line
   names the version.
 

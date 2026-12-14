@@ -97,4 +97,13 @@ fn every_platform_runs_mcp_for_the_configured_profile_with_no_credential() {
         "{text}"
     );
     assert!(text.contains("rhd profiles add <NAME>"), "{text}");
+    // The profile is the extension's setting, passed as `--profile`: there is no default
+    // one to fall back on, and `profiles use` is gone.
+    assert!(
+        text.contains("passes it to rhd as `--profile <NAME>`"),
+        "{text}"
+    );
+    assert!(text.contains("no default profile"), "{text}");
+    assert!(!text.contains("default one"), "{text}");
+    assert!(!text.contains("profiles use"), "{text}");
 }

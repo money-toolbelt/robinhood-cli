@@ -179,7 +179,8 @@ login and password record as entries of the vault, not as keychain items:
 
 A profile of rhd 0.6 keeps its keychain items under its own name, also after a rename
 or the lowercase rename of a 0.6 name with capitals. That rename keeps the config as
-it was in `config.json.before-0.7` beside it, `0600`: it holds the same non-secret
+it was in `config.json.before-0.7` beside it, or `config.json.before-0.7.<n>` when an
+earlier copy does not hold the names, each `0600`: they hold the same non-secret
 settings (usernames, account numbers) as the config, and no credential.
 
 ## The kept browser profile

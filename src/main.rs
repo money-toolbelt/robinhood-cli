@@ -593,7 +593,15 @@ fn run(cli: &Cli) -> Result<(), CliError> {
             }
         }
         _ => {
-            for (old, new) in config::rename_old_names(&store)? {
+            let renamed = config::rename_old_names(&store)?;
+            if let Some(copy) = &renamed.copy {
+                eprintln!(
+                    "the config as it was before this rename is kept in {}: rhd 0.6.0 needs it \
+                     to use a renamed profile",
+                    copy.display()
+                );
+            }
+            for (old, new) in renamed.names {
                 eprintln!(
                     "login profile `{old}` is now `{new}`: rhd takes lowercase names only; its \
                      sign-in stays"

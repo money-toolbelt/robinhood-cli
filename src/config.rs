@@ -218,30 +218,42 @@ impl Config {
 /// ([`rename_old_names`]): what rhd 0.6.0 needs back to use a renamed profile.
 pub const BEFORE_RENAME: &str = "before-0.7";
 
+/// What [`rename_old_names`] did: `(old, new)` for each name, and the copy of the config
+/// it made first, if it made one.
+#[derive(Debug, Default)]
+pub struct Renamed {
+    pub names: Vec<(String, String)>,
+    pub copy: Option<std::path::PathBuf>,
+}
+
 /// rhd 0.6 took profile names cli-common does not (capitals). A config with one would
 /// not read at all, so each is renamed, in one locked write, to its name in lower case,
 /// keeping its storage name: its keychain items and browser profile stay where they
-/// are. Returns `(old, new)` for each. A name whose new form is taken is an error.
+/// are. A name whose new form is taken is an error.
 ///
-/// Before the first such write the file is copied, byte for byte, to
-/// `config.json.before-0.7` beside it ([`keep_before_rename`]), which nothing
-/// overwrites: rhd 0.6.0 reads a renamed profile's items under its old name only.
-pub fn rename_old_names(store: &ConfigStore) -> Result<Vec<(String, String)>, CliError> {
+/// Before such a write the file is copied, byte for byte, unless a copy already holds
+/// every name about to be renamed ([`keep_before_rename`]): rhd 0.6.0 reads a renamed
+/// profile's items under its old name only.
+pub fn rename_old_names(store: &ConfigStore) -> Result<Renamed, CliError> {
     if old_names(store)?.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Renamed::default());
     }
     let path = store.path()?;
     let mut renamed = Vec::new();
+    let mut copy = None;
     store.update(|v: &mut Value| {
         renamed.clear();
+        copy = None;
         let Some(map) = v.get_mut("profiles").and_then(Value::as_object_mut) else {
             return Ok(());
         };
-        let renames = map
+        let olds: Vec<String> = map
             .keys()
-            .any(|k| k != NEWER_KEY && ProfileName::parse(k).is_err());
-        if renames {
-            keep_before_rename(&path)?;
+            .filter(|k| *k != NEWER_KEY && ProfileName::parse(k).is_err())
+            .cloned()
+            .collect();
+        if !olds.is_empty() {
+            copy = keep_before_rename(&path, &olds)?;
         }
         let names: Vec<String> = map.keys().cloned().collect();
         for old in names {
@@ -269,31 +281,62 @@ pub fn rename_old_names(store: &ConfigStore) -> Result<Vec<(String, String)>, Cl
         }
         Ok(())
     })?;
-    Ok(renamed)
+    Ok(Renamed {
+        names: renamed,
+        copy,
+    })
 }
 
-/// Copy the config at `path` (read through a link), as it is now, to
-/// `<path>.before-0.7`, owner-only, unless that file exists: the first copy is the one a
-/// rollback needs, so it is never replaced. Runs under the config's lock, so the bytes are those the rename reads. A
-/// copy that cannot be made stops the rename, which then writes nothing.
-fn keep_before_rename(path: &std::path::Path) -> Result<(), CliError> {
+/// Keep the config at `path` (read through a link), as it is now, before `olds` are
+/// renamed: in `<path>.before-0.7`, or when that exists, in `<path>.before-0.7.<n>`, `n`
+/// the next free number from 1. A copy is never replaced, so each holds the config as it
+/// was before one rename. None is made when an existing copy already has a profile under
+/// every name in `olds`: that copy is the one a rollback of them needs. Each create is
+/// exclusive and owner-only, and runs under the config's lock, so the bytes are those
+/// the rename reads. A copy that cannot be made stops the rename, which then writes
+/// nothing. Returns the copy made.
+fn keep_before_rename(
+    path: &std::path::Path,
+    olds: &[String],
+) -> Result<Option<std::path::PathBuf>, CliError> {
+    use pk_cli_core::private_file::{self, Replace};
     // Beside the config's own path, as cli-common keeps `config.json.before-storage-names`.
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".{BEFORE_RENAME}"));
-    let copy = path.with_file_name(name);
-    let failed = |e: std::io::Error| {
+    let named = |n: usize| {
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".{BEFORE_RENAME}"));
+        if n > 0 {
+            name.push(format!(".{n}"));
+        }
+        path.with_file_name(name)
+    };
+    let failed = |copy: &std::path::Path, e: std::io::Error| {
         CliError::Other(format!(
             "keeping {} before renaming its old profile names, in {}: {e}; nothing was renamed",
             path.display(),
             copy.display()
         ))
     };
-    let bytes = std::fs::read(path).map_err(failed)?;
-    match pk_cli_core::private_file::write(&copy, &bytes, pk_cli_core::private_file::Replace::Never)
-    {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(e) => Err(failed(e)),
+    let holds_all = |copy: &std::path::Path| {
+        std::fs::read(copy)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|v| v.get("profiles").and_then(Value::as_object).cloned())
+            .is_some_and(|m| olds.iter().all(|o| m.contains_key(o)))
+    };
+    let bytes = std::fs::read(path).map_err(|e| failed(&named(0), e))?;
+    let mut n = 0;
+    loop {
+        let copy = named(n);
+        match private_file::write(&copy, &bytes, Replace::Never) {
+            Ok(()) => return Ok(Some(copy)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if holds_all(&copy) {
+                    return Ok(None);
+                }
+                n += 1;
+            }
+            Err(e) => return Err(failed(&copy, e)),
+        }
     }
 }
 

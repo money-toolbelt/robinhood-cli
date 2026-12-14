@@ -20,9 +20,11 @@ default profile, a lone profile is never picked, and no variable names one.
   (`<name>.<16 hex digits>`); a profile of 0.6 keeps its keychain items under its own name, also
   after a rename.
 - A profile name of 0.6 with capitals is renamed to lower case on the first run, keeping its
-  sign-in, and the run says so; `config show` reports it without making it. That first rename
-  keeps the config as it was beside it as `config.json.before-0.7` (`0600`), written once and
-  never overwritten.
+  sign-in, and the run says so; `config show` reports it without making it. Before the rename
+  the config is copied as it was to `config.json.before-0.7` beside it (`0600`), and the run
+  names the copy. A copy is never overwritten: a later rename of a 0.6 name no copy holds
+  (one added after the first rename) is kept in `config.json.before-0.7.1`, then `.2`, and so
+  on. A rename whose names a copy already holds makes none.
 
 ### Affected callers
 
@@ -46,8 +48,9 @@ or set `default_profile` again.
 
 A profile of 0.6 that 0.7.0 renamed (a name with capitals, now lowercase) keeps its keychain
 items under its old name, which 0.6.0 finds only under that name. Before 0.6.0 can use it, give
-it its old name back from `config.json.before-0.7`, or put that copy back as `config.json`. The
-copy is the config as it was before the rename, so a change made under 0.7.0 is not in it.
+it its old name back from the newest copy: `config.json.before-0.7` or, if there are numbered
+ones, the one with the highest number. Or put that copy back as `config.json`. A copy is the
+config as it was before that rename, so a change made under 0.7.0 since then is not in it.
 
 Adding a profile under 0.7.0 marks the config so that 0.6.0 refuses it, and keeps the file as it
 was beside it as `config.json.before-storage-names`. Remove such profiles first (`rhd profiles

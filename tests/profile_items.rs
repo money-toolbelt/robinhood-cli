@@ -229,8 +229,11 @@ fn a_login_without_a_username_says_how_to_set_one() {
 }
 
 /// The first run that renames a 0.6 name keeps the config as it was in
-/// `config.json.before-0.7`, byte for byte and owner-only, for a rollback to 0.6.0. A later
-/// rename keeps that first copy, and a run that renames nothing makes none.
+/// `config.json.before-0.7`, byte for byte and owner-only, for a rollback to 0.6.0, and
+/// says where. A copy is never replaced: a 0.6 name added later, which that copy does not
+/// hold, is kept in `config.json.before-0.7.1` before its rename. A rename whose names a
+/// copy holds already (the first copy put back) makes none, and neither does a run that
+/// renames nothing.
 #[test]
 fn a_rename_of_an_old_name_keeps_the_config_as_it_was_once() {
     let plain = Home::new(r#"{"profiles":{"home":{}}}"#);
@@ -239,31 +242,51 @@ fn a_rename_of_an_old_name_keeps_the_config_as_it_was_once() {
 
     let first = "{\"profiles\":{\"Home\":{\"username\":\"owner1@example.com\"}}}\n";
     let home = Home::new(first);
+    let config = home.app().join("config.json");
     let copy = home.app().join("config.json.before-0.7");
-    home.rhd(&["profiles", "list", "--json"], "")
-        .success()
-        .stderr(predicates::str::contains("`Home` is now `home`"));
+    let second_copy = home.app().join("config.json.before-0.7.1");
+    let out = home.rhd(&["profiles", "list", "--json"], "").success();
+    let err = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(err.contains("`Home` is now `home`"), "{err}");
+    assert!(err.contains(&copy.display().to_string()), "{err}");
     assert_eq!(std::fs::read(&copy).unwrap(), first.as_bytes());
+    assert_mode_600(&copy);
+    let now = std::fs::read_to_string(&config).unwrap();
+    assert!(now.contains("\"home\""), "{now}");
+
+    // A second cycle: a 0.6 name added after the first copy, then renamed.
+    let mut v: serde_json::Value = serde_json::from_str(&now).unwrap();
+    v["profiles"]["Work"] = serde_json::json!({});
+    let second = serde_json::to_vec_pretty(&v).unwrap();
+    std::fs::write(&config, &second).unwrap();
+    let out = home.rhd(&["profiles", "list", "--json"], "").success();
+    let err = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(err.contains("`Work` is now `work`"), "{err}");
+    assert!(err.contains(&second_copy.display().to_string()), "{err}");
+    assert_eq!(std::fs::read(&copy).unwrap(), first.as_bytes());
+    assert_eq!(std::fs::read(&second_copy).unwrap(), second);
+    assert_mode_600(&second_copy);
+
+    // Nothing to rename: no copy.
+    home.rhd(&["profiles", "list", "--json"], "").success();
+    // The first copy put back: its names are in a copy already, so none is made.
+    std::fs::write(&config, first).unwrap();
+    let out = home.rhd(&["profiles", "list", "--json"], "").success();
+    let err = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(err.contains("`Home` is now `home`"), "{err}");
+    assert!(!err.contains("is kept in"), "{err}");
+    assert!(!home.app().join("config.json.before-0.7.2").exists());
+    assert_eq!(std::fs::read(&copy).unwrap(), first.as_bytes());
+    assert_eq!(std::fs::read(&second_copy).unwrap(), second);
+}
+
+fn assert_mode_600(path: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&copy).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+        let mode = std::fs::metadata(path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{}: {mode:o}", path.display());
     }
-    let now = std::fs::read_to_string(home.app().join("config.json")).unwrap();
-    assert!(now.contains("\"home\""), "{now}");
-
-    // A second run renames another old name; the copy stays the first one.
-    std::fs::write(
-        home.app().join("config.json"),
-        r#"{"profiles":{"Work":{}}}"#,
-    )
-    .unwrap();
-    home.rhd(&["profiles", "list", "--json"], "")
-        .success()
-        .stderr(predicates::str::contains("`Work` is now `work`"));
-    assert_eq!(std::fs::read(&copy).unwrap(), first.as_bytes());
-    // And one with nothing to rename leaves it too.
-    home.rhd(&["profiles", "list", "--json"], "").success();
-    assert_eq!(std::fs::read(&copy).unwrap(), first.as_bytes());
+    #[cfg(not(unix))]
+    let _ = path;
 }

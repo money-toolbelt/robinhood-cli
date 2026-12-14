@@ -438,7 +438,7 @@ impl Rh {
 
     /// Turn a token-endpoint response into an outcome.
     ///
-    /// Split out from [`Rh::login`] so the branch logic — the part that
+    /// Split out from [`Rh::login_judged`] so the branch logic — the part that
     /// changes when Robinhood reshapes its auth — is unit-testable offline
     /// against fixtures, with no network involved.
     pub fn interpret_login(&self, v: &Value, device_token: &str) -> Result<LoginOutcome, CliError> {
@@ -608,7 +608,9 @@ impl Rh {
     }
 
     /// The password post that ends a parked attempt, once
-    /// [`resume_prepare`](Self::resume_prepare) is done. Exactly one request.
+    /// [`resume_prepare`](Self::resume_prepare) is done. Exactly one request. A parked
+    /// `Flow::Mfa` posts its code with the password, so it needs one: without it this
+    /// is a usage error and sends nothing.
     pub fn resume_post(
         &self,
         parked: &Parked,
@@ -620,7 +622,10 @@ impl Rh {
         let mut form = self.token_form(username, password, &parked.device_token, channel);
         let challenge = match parked.flow {
             Flow::Mfa => {
-                form.push(("mfa_code", code.unwrap_or_default().to_string()));
+                let code = code.ok_or_else(|| {
+                    CliError::Usage("this login needs a code — pass `--code <CODE>`".into())
+                })?;
+                form.push(("mfa_code", code.to_string()));
                 None
             }
             Flow::Challenge => parked.challenge_id.as_deref(),
@@ -1508,6 +1513,25 @@ mod tests {
     /// Nobody there: a session goes on, and a device approval, a legacy challenge or a
     /// code on the token answer is `needs_person`, the approval not started. With a
     /// person each goes on to `interpret_login`.
+    /// A parked MFA attempt posts its code with the password: without one nothing is
+    /// sent (the error comes before any request, so this reaches no network).
+    #[test]
+    fn a_parked_mfa_post_needs_its_code() {
+        let parked = Parked {
+            flow: Flow::Mfa,
+            kind: ChallengeKind::Code,
+            workflow_id: None,
+            machine_id: None,
+            challenge_id: None,
+            device_token: "dummy-device".into(),
+        };
+        let e = rh()
+            .resume_post(&parked, None, "owner1", "dummy-pw", Channel::Sms)
+            .unwrap_err();
+        assert_eq!(e.exit_code(), 2, "{e}");
+        assert!(e.to_string().contains("--code"), "{e}");
+    }
+
     #[test]
     fn without_a_person_only_a_session_goes_on() {
         use pk_cli_auth::password_guard::Why;

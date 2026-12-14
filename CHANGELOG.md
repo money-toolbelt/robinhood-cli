@@ -23,7 +23,8 @@ refused it, and a login without a person starts no device approval and asks for 
   nothing on record it says so and asks nothing. `--channel sms|email` as for `auth login`.
 - A parked approval or code is resumed with the wait for the phone outside the refresh lock;
   only the password post is under it, so a renewal in another process is not kept waiting. A
-  resume the guard stops before anything is sent leaves the attempt parked.
+  resume asks the guard first: when it would stop the password, the code is not spent and the
+  attempt stays parked.
 - `auth status` shows `password_block`, and a record that does not read as `problem`, without
   failing. `auth logout --forget` and `profiles remove` delete the
   record with the password. Storing a password (`--stdin`, `--from-env`, the prompt,

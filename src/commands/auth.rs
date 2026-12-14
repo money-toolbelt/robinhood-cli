@@ -215,13 +215,8 @@ pub fn login(
     }
 }
 
-/// Finish a parked attempt: the code's answer or the approval's wait, which send no
-/// password and can take minutes, outside the refresh lock; then the password post,
-/// through the guard. The code or approval finishes a login whose password Robinhood
-/// took, so a failure of the post records nothing; a record from before stops it.
-///
-/// The parked attempt is spent once it was tried: a stale one must never be replayed
-/// twice. A guard stop sends nothing, so it leaves the attempt parked for after.
+/// Finish a parked attempt over the keychain: [`resume_with`] with Robinhood's two
+/// steps and `profile`'s record and parked attempt.
 #[allow(clippy::too_many_arguments)]
 fn resume_parked(
     creds: &CredentialStore,
@@ -234,27 +229,56 @@ fn resume_parked(
     channel: Channel,
     person: bool,
 ) -> Result<Tokens, CliError> {
-    if let Err(e) = rh.resume_prepare(parked, code) {
-        creds.delete(&config::pending_key(profile))?;
-        return Err(e);
-    }
-    let posted = std::cell::Cell::new(false);
-    let result = guarded(
+    resume_with(
         &|| load_guard(creds, profile),
         &|g| save_guard(creds, profile, g),
+        &|| creds.delete(&config::pending_key(profile)).map(drop),
         &RefreshLock::for_binary(config::BIN)?,
         crate::client::now_unix(),
         person,
-        None,
         profile,
+        &|| rh.resume_prepare(parked, code),
         &|| {
-            posted.set(true);
             rh.resume_post(parked, code, username, password, channel)
                 .map_err(Unsigned::untried)
         },
-    );
+    )
+}
+
+/// Finish a parked attempt: first ask [`sender_for`] whether the password may go,
+/// which sends nothing; then `prepare` (the code's answer or the approval's wait, which
+/// send no password and can take minutes) outside the refresh lock; then `post`, the
+/// password, through [`guarded`]. The code or approval finishes a login whose password
+/// Robinhood took, so a failure of the post records nothing; a record from before
+/// stops it.
+///
+/// A guard stop spends no code and leaves the attempt parked for after. Once
+/// `prepare` ran, the attempt is spent: a failed `prepare`, and a post whatever its
+/// answer, `forget` it, since a stale one must never be replayed.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resume_with<T>(
+    load: &dyn Fn() -> Result<PasswordGuard, CliError>,
+    save: &dyn Fn(&PasswordGuard) -> Result<(), CliError>,
+    forget: &dyn Fn() -> Result<(), CliError>,
+    lock: &RefreshLock,
+    now: u64,
+    person: bool,
+    profile: &str,
+    prepare: &dyn Fn() -> Result<(), CliError>,
+    post: &dyn Fn() -> Result<T, Unsigned>,
+) -> Result<T, CliError> {
+    sender_for(&load()?, now, person, None, profile)?;
+    if let Err(e) = prepare() {
+        forget()?;
+        return Err(e);
+    }
+    let posted = std::cell::Cell::new(false);
+    let result = guarded(load, save, lock, now, person, None, profile, &|| {
+        posted.set(true);
+        post()
+    });
     if posted.get() {
-        creds.delete(&config::pending_key(profile))?;
+        forget()?;
     }
     result
 }
@@ -311,12 +335,10 @@ pub(crate) fn guarded<T>(
 ) -> Result<T, CliError> {
     lock.hold(|| {
         let mut guard = load()?;
-        let record = guard.record().cloned();
-        let sender = match (&record, retry) {
-            (_, Some(seen)) => Sender::Person(seen),
-            (Some(block), None) if !person => return Err(blocked(profile, block)),
-            (Some(block), None) if block.why == Why::NeedsPerson => Sender::Person(block),
-            _ => Sender::Run,
+        let seen = sender_for(&guard, now, person, retry, profile)?;
+        let sender = match &seen {
+            Some(block) => Sender::Person(block),
+            None => Sender::Run,
         };
         let taken = send_password(
             &mut guard,
@@ -334,6 +356,36 @@ pub(crate) fn guarded<T>(
         }
         Ok(taken)
     })
+}
+
+/// Who sends the password now, decided from the record alone, sending nothing:
+/// `Some(record)` a person who saw it, `None` the run itself. Without a `person`, any
+/// record stops it; with one, a record that needs a person lets it go; `retry` is the
+/// record `auth retry` was confirmed for. For the run, a record whose pause has not
+/// ended stops it too, as `send_password` would. [`guarded`] decides with this under
+/// the lock, and a resume before it spends a code.
+pub(crate) fn sender_for(
+    guard: &PasswordGuard,
+    now: u64,
+    person: bool,
+    retry: Option<&PasswordBlock>,
+    profile: &str,
+) -> Result<Option<PasswordBlock>, CliError> {
+    match (guard.record(), retry) {
+        (_, Some(seen)) => Ok(Some(seen.clone())),
+        (Some(block), None) if !person => Err(blocked(profile, block)),
+        (Some(block), None) if block.why == Why::NeedsPerson => Ok(Some(block.clone())),
+        _ => match guard.blocked(now) {
+            Some(block) => Err(match &block.again_at {
+                Some(time) => blocked(profile, block).with_note(format_args!(
+                    "the stored password is {}{time}",
+                    pk_cli_core::error::NOT_SENT_BEFORE
+                )),
+                None => blocked(profile, block),
+            }),
+            None => Ok(None),
+        },
+    }
 }
 
 /// The error of a run that sends nothing, since of what came of an earlier try.
@@ -1801,6 +1853,140 @@ mod record_tests {
             "dummy-new"
         );
         assert!(keys.get(&config::guard_key("dummy")).unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod resume_tests {
+    use std::cell::Cell;
+
+    use pk_cli_auth::password_guard::{Unsigned, Why};
+    use pk_cli_auth::refresh_lock::RefreshLock;
+    use pk_cli_auth::vault::{KeyStore, MemoryKeys};
+    use pk_cli_core::CliError;
+    use pk_cli_secrets::Secret;
+
+    use super::{load_guard, resume_with, save_guard, store_new_password};
+    use crate::config;
+
+    const P: &str = "dummy";
+    const T: u64 = 1_900_000_000;
+
+    /// A profile with a stored password, an attempt parked, and counts of the code
+    /// spent and the passwords posted.
+    struct Parked {
+        keys: MemoryKeys,
+        prepared: Cell<u32>,
+        posted: Cell<u32>,
+    }
+
+    impl Parked {
+        fn new() -> Self {
+            let keys = MemoryKeys::new();
+            store_new_password(&keys, P, &Secret::new(String::from("dummy-pw"))).unwrap();
+            let p = Parked {
+                keys,
+                prepared: Cell::new(0),
+                posted: Cell::new(0),
+            };
+            p.park();
+            p
+        }
+
+        fn park(&self) {
+            self.keys
+                .set(&config::pending_key(P), &Secret::new(String::from("{}")))
+                .unwrap();
+        }
+
+        fn parked(&self) -> bool {
+            self.keys.get(&config::pending_key(P)).unwrap().is_some()
+        }
+
+        /// One resume: `prepare` fails when `prepare_ok` is false, and the post gets
+        /// `answer` (`None` signs in).
+        fn resume(
+            &self,
+            person: bool,
+            prepare_ok: bool,
+            answer: Option<Why>,
+        ) -> Result<(), CliError> {
+            resume_with(
+                &|| load_guard(&self.keys, P),
+                &|g| save_guard(&self.keys, P, g),
+                &|| self.keys.delete(&config::pending_key(P)).map(drop),
+                &RefreshLock::for_test(),
+                T,
+                person,
+                P,
+                &|| {
+                    self.prepared.set(self.prepared.get() + 1);
+                    match prepare_ok {
+                        true => Ok(()),
+                        false => Err(CliError::Auth("the code was wrong".into())),
+                    }
+                },
+                &|| {
+                    self.posted.set(self.posted.get() + 1);
+                    match answer {
+                        None => Ok(()),
+                        Some(why) => Err(Unsigned::because(
+                            why,
+                            CliError::Auth("no".into()).because(why.reason()),
+                        )),
+                    }
+                },
+            )
+        }
+    }
+
+    #[test]
+    fn a_guard_stop_spends_no_code_and_keeps_the_attempt() {
+        let p = Parked::new();
+        p.resume(true, true, Some(Why::Refused)).unwrap_err();
+        assert_eq!((p.prepared.get(), p.posted.get()), (1, 1));
+        p.park();
+        for person in [true, false] {
+            let e = p.resume(person, true, None).unwrap_err();
+            assert_eq!(e.reason(), Some(Why::Refused.reason()), "{e}");
+            assert_eq!(
+                (p.prepared.get(), p.posted.get()),
+                (1, 1),
+                "person {person}"
+            );
+            assert!(p.parked(), "person {person}");
+        }
+    }
+
+    #[test]
+    fn a_post_that_signs_in_or_fails_spends_the_attempt() {
+        for answer in [None, Some(Why::Refused), Some(Why::OutcomeUnknown)] {
+            let p = Parked::new();
+            let _ = p.resume(true, true, answer);
+            assert_eq!((p.prepared.get(), p.posted.get()), (1, 1), "{answer:?}");
+            assert!(!p.parked(), "{answer:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_prepare_spends_the_attempt_and_posts_nothing() {
+        let p = Parked::new();
+        p.resume(true, false, None).unwrap_err();
+        assert_eq!((p.prepared.get(), p.posted.get()), (1, 0));
+        assert!(!p.parked());
+    }
+
+    #[test]
+    fn without_a_person_a_record_that_needs_one_spends_no_code() {
+        let p = Parked::new();
+        p.resume(true, true, Some(Why::NeedsPerson)).unwrap_err();
+        p.park();
+        p.resume(false, true, None).unwrap_err();
+        assert_eq!((p.prepared.get(), p.posted.get()), (1, 1));
+        assert!(p.parked());
+        p.resume(true, true, None).unwrap();
+        assert_eq!((p.prepared.get(), p.posted.get()), (2, 2));
+        assert!(!p.parked());
     }
 }
 

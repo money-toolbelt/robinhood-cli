@@ -147,7 +147,7 @@ login was unusable, and the way back in was a browser session (§2.8).
 
 Operational conclusions: persist and reuse the token anyway (regenerating is
 indistinguishable, from Robinhood's side, from a brand-new device and strictly
-worse); treat `auth login` as an owner-present operation that may re-challenge
+worse); treat `auth login` as a step the owner does, which may re-challenge
 every time; rely on **token refresh** (§2.5) — not repeated logins — for
 anything unattended; and when the challenge never surfaces, sign in through
 the browser (§2.8) rather than retrying.
@@ -1422,7 +1422,7 @@ password manager via stdin → one login attempt.
   (§2.2) — and the re-challenge prompt never surfaced on the phone at all.
   Checklist item 5's "the token is not being persisted or reused" explanation
   was ruled out in code; the observed behavior is the provider's. Password
-  login is owner-present-only; refresh is the unattended path.
+  login is the owner's step; refresh is the unattended path.
 - **Page size on `/documents/` is 500, not ~100** (§3.1).
 - **The decompiled enum's casing is wrong for the wire**: live documents say
   `1099c`, not `1099C` (§3.5).

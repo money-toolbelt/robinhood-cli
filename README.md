@@ -237,7 +237,7 @@ terminal after 15 minutes, and none without one. `auth status` shows
 
 Robinhood answers "Unable to log in with provided credentials" for a wrong password,
 and also when it takes the client for a bot. So a refusal on record does not prove
-the password wrong: check it on robinhood.com, then at the screen:
+the password wrong: check it on robinhood.com, then:
 
 ```console
 $ rhd auth retry --profile primary        # send the stored password once more; asks first

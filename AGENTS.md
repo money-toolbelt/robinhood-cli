@@ -205,7 +205,7 @@ and a rate-limited one.
   provider's side that is indistinguishable from a brand-new device. **But do
   not promise it works**: live (2026-08-12), a re-login with the same token
   re-challenged anyway, with a prompt that never surfaced in the phone app.
-  Treat `auth login` as owner-present-only; unattended re-auth is *token
+  `auth login` is the owner's step; unattended re-auth is *token
   refresh*, which raises no challenge.
 - Without a terminal (script, agent, `--non-interactive`) `auth login` starts no
   approval and asks for no code: it stops with exit 3 (`password_needs_person`) and
